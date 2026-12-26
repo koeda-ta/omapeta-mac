@@ -1,6 +1,6 @@
 import AppKit
 import CryptoKit
-import OmapetaCore
+@testable import OmapetaCore
 
 var failures = 0
 
@@ -124,6 +124,83 @@ check(Placeholders.names(in: "{{宛名}} 様 {{ 日付 }} {{宛名}}") == ["宛�
 check(Placeholders.fill("{{宛名}} 様 {{日付}}", with: ["宛名": "山田"]) == "山田 様 {{日付}}", "入力した所だけ置き換える")
 check(PasteGroups.make([.text("a"), .text("b"), .image("1"), .image("2"), .files(["/a"]), .files(["/b"])])
       == [.text("a\nb"), .image("1"), .image("2"), .files(["/a", "/b"])], "文章とファイルはまとめ、画像は分ける")
+
+// 色
+check(ColorValue("#F80")?.text(.hex) == "#ff8800" && ColorValue("#11223380")?.text(.rgb) == "rgb(17 34 51 / 0.5)", "HEX を読める")
+check(ColorValue("rgb(255, 136, 0)")?.text(.hsl) == "hsl(32 100% 50%)" && ColorValue("hsl(32 100% 50%)")?.text(.hex) == "#ff8800", "RGB と HSL を変換できる")
+check(ColorValue("#ff0000")?.text(.oklch) == "oklch(62.8% 0.258 29.2)" && ColorValue("oklch(62.8% 0.258 29.23)")?.text(.hex) == "#ff0000", "OKLCH を変換できる")
+check(["#12", "#ggg", "rgb(1 2)", "red", "rgb(a b c)"].allSatisfy { ColorValue($0) == nil }, "色でないものは読まない")
+
+// 種類と絞り込み
+check([Kind(.text(" #ff8800\n")), Kind(.text("https://example.com/a?b=1")), Kind(.text("見て https://example.com")), Kind(.image("x")), Kind(.files(["/a"]))]
+      == [.color, .url, .text, .image, .file], "種類を見分ける")
+var filter = Filter()
+filter.length = 3
+check(filter.passes(.text("a b c"), kind: .text) && !filter.passes(.text("a b"), kind: .text) && !filter.passes(.image("x"), kind: .image), "空白を除いた文字数以上で絞る")
+filter.isMaximum = true
+filter.kind = .url
+check(!filter.passes(.text("ab"), kind: .text), "種類が違えば選ばない")
+
+// 一時的な履歴
+let usual = try store("temporary")
+try usual.add(.text("普段"))
+try usual.togglePin(usual.entries[0])
+usual.setTemporary(true)
+try usual.add(.text("ひみつ"))
+try usual.addImage(png: Data("ひみつ1".utf8))
+try usual.addImage(png: Data("ひみつ2".utf8))
+check(usual.shownPins.isEmpty && usual.shownEntries.count == 3 && usual.unreadImages.isEmpty, "一時的な履歴の間は、普段の履歴を隠す")
+check(try store("temporary").entries.map(\.content) == [.text("普段")]
+      && FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("temporary/images").path).isEmpty, "一時的な履歴はディスクに書かない")
+let keptImage = usual.shownEntries[0]
+try usual.togglePin(keptImage)
+usual.setTemporary(false)
+guard case .image(let keptName) = keptImage.content else { fatalError("画像がない") }
+check(usual.shownEntries.map(\.content) == [.text("普段")] && usual.pins.count == 2 && usual.image(keptName) == Data("ひみつ2".utf8), "やめると消え、ピン留めしたものは残る")
+try usual.removeAll()
+check(usual.entries.isEmpty && usual.pins.count == 2 && usual.image(keptName) != nil, "すべて消しても、ピン留めは残る")
+
+// 設定と最近のファイル
+let settingsFile = root.appendingPathComponent("settings.json")
+var settings = Settings.load(from: settingsFile)
+check(settings.folders.count == 3 && !settings.showsPageInfo && settings.excludedApps.contains("com.bitwarden.desktop"), "最初の設定")
+settings.excludedApps = ["com.example.app"]
+try settings.save(to: settingsFile)
+check(Settings.load(from: settingsFile) == settings, "設定を保存できる")
+check(Exclusion().rejects(types: [], sourceApp: "com.example.app", excluded: settings.excludedApps), "設定したアプリは記録しない")
+let folder = root.appendingPathComponent("files")
+try FileManager.default.createDirectory(at: folder.appendingPathComponent("dir"), withIntermediateDirectories: true)
+for (index, name) in ["old.txt", "new.png", ".hidden", "x.crdownload"].enumerated() {
+    let file = folder.appendingPathComponent(name)
+    try Data().write(to: file)
+    try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: Double(index))], ofItemAtPath: file.path)
+}
+check(RecentFiles.list(in: [folder.path, "/ない"]).map { ($0 as NSString).lastPathComponent } == ["new.png", "old.txt"], "新しいファイルから並べる")
+
+// 画像の変換
+let original = drawn("変換", size: 40)
+let originalSize = ImageConverter.size(of: original)!
+for format in ImageConverter.Format.available {
+    var options = ImageConverter.Options(width: originalSize.width / 2, height: originalSize.height / 2)
+    options.format = format
+    let converted = try ImageConverter.convert(original, options)
+    let source = CGImageSourceCreateWithData(converted as CFData, nil)!
+    let size = ImageConverter.size(of: converted)!
+    check(CGImageSourceGetType(source) as String? == format.type.identifier && size == (options.width, options.height), "\(format.rawValue) に縮小して変換")
+}
+do {
+    _ = try ImageConverter.convert(Data("x".utf8), .init(width: 1, height: 1))
+    check(false, "画像でなければ変換しない")
+} catch {
+    check(true, "画像でなければ変換しない")
+}
+
+// URL の情報
+let page = PageInfo(html: "<html><head><TITLE>\n A &amp; B </TITLE><meta property='og:description' content=\"説明 &lt;1&gt;\"><link rel=\"shortcut icon\" href=/i.png></head>")
+check(page.title == "A & B" && page.summary == "説明 <1>" && PageInfo.iconLink(in: "<link rel=\"shortcut icon\" href=/i.png>") == "/i.png", "タイトルと説明を読む")
+check(["http://127.0.0.1/", "http://192.168.0.1/", "http://localhost/", "http://[::1]/", "http://[::ffff:10.0.0.1]/", "http://169.254.169.254/", "file:///etc/hosts", "http://u@8.8.8.8/"]
+      .allSatisfy { !PageInfo.isPublic(URL(string: $0)!) } && PageInfo.isPublic(URL(string: "http://8.8.8.8/")!), "家や社内の機器には接続しない")
+check(Placeholders.preset("日付") != "" && Placeholders.preset("time") != "" && Placeholders.preset("宛名") == "", "日付と時刻は最初から入れる")
 
 // 画像内の文字
 func drawn(_ text: String, size: CGFloat) -> Data {

@@ -1,9 +1,18 @@
 import AppKit
 import Observation
 import OmapetaCore
+import UniformTypeIdentifiers
 
 enum PanelTab {
-    case history, snippets
+    case history, snippets, files
+}
+
+/// 編集する画像。
+struct EditableImage: Equatable {
+    let id: String
+    let data: Data
+
+    static func == (left: Self, right: Self) -> Bool { left.id == right.id }
 }
 
 /// 右側に出す画面。
@@ -12,6 +21,18 @@ enum Pane: Equatable {
     case snippet(Snippet, isNew: Bool)
     case fill(String)
     case send([Entry.Content])
+    case editText(String)
+    case editColor(String)
+    case editImage(EditableImage)
+    case settings
+
+    /// 入力中の内容を失わないよう、ほかのアプリを見に行っても閉じない。
+    var staysOpen: Bool {
+        switch self {
+        case .preview, .send: false
+        default: true
+        }
+    }
 }
 
 /// 一覧の 1 行。
@@ -19,6 +40,7 @@ struct Row: Identifiable, Equatable {
     let id: String
     let content: Entry.Content
     let copiedAt: Date?
+    let kind: Kind
     /// 画像から読み取った文字。
     var imageText = ""
     var isPinned = false
@@ -31,32 +53,52 @@ final class PanelModel {
     private(set) var rows: [Row] = []
     private(set) var tab = PanelTab.history
     private(set) var pane = Pane.preview
+    /// メニューバーから定型文の編集で開いたとき。定型文を選んでも貼り付けず、編集する。
+    private(set) var isManaging = false
     /// 選んだ順の行。
     private(set) var marks: [Row] = []
     /// 検索欄にキー入力を戻すたびに増やす。
     private(set) var searchFocus = 0
     var selection = 0
+    private(set) var filter = Filter()
+    private(set) var isFilterOpen = false
+    private(set) var isExpanded = false
+    private(set) var isTemporary = false
+    /// 履歴をすべて消す操作は、もう一度押されるまで実行しない。
+    private(set) var isClearing = false
+    private(set) var pageInfos: [URL: PageInfo] = [:]
+    @ObservationIgnored private var files: [String] = []
+    var settings: Settings {
+        didSet { saveSettings() }
+    }
     /// nil は探している途中。
     private(set) var devices: [LocalSend.Device]?
     private(set) var deviceIndex = 0
     var query = "" {
         didSet {
-            anchor = nil
-            reload()
-            selection = firstChoice
+            restart()
         }
     }
 
     @ObservationIgnored private let store: HistoryStore
+    @ObservationIgnored private let settingsFile: URL
     /// Shift + ↑↓ の起点と、範囲選択を始める前からの選択。
     @ObservationIgnored private var anchor: (index: Int, base: [Row])?
     @ObservationIgnored var onSend: ([Entry.Content], _ paste: Bool) -> Void = { _, _ in }
+    @ObservationIgnored var onSendImage: (Data, UTType, _ paste: Bool) -> Void = { _, _, _ in }
     @ObservationIgnored var onClose: () -> Void = {}
+    @ObservationIgnored var onCaptureText: () -> Void = {}
+    @ObservationIgnored var onPickColor: () -> Void = {}
+    @ObservationIgnored var onResize: () -> Void = {}
+    @ObservationIgnored var onDrag: (_ isDragging: Bool) -> Void = { _ in }
+    @ObservationIgnored var onChooseFolder: (@escaping (String) -> Void) -> Void = { _ in }
     @ObservationIgnored var onDeliver: ([LocalSend.Payload], LocalSend.Device) -> Void = { _, _ in }
     @ObservationIgnored private var search: Task<Void, Never>?
 
-    init(store: HistoryStore) {
+    init(store: HistoryStore, settingsFile: URL) {
         self.store = store
+        self.settingsFile = settingsFile
+        settings = Settings.load(from: settingsFile)
         reload()
     }
 
@@ -76,22 +118,36 @@ final class PanelModel {
 
     func reload() {
         let selectedID = selected?.id
-        rows = tab == .history ? historyRows() : snippetRows()
+        rows = switch tab {
+        case .history: historyRows()
+        case .snippets: snippetRows()
+        case .files: fileRows()
+        }
         selection = rows.firstIndex { $0.id == selectedID } ?? max(0, min(selection, rows.count - 1))
     }
 
     func reset() {
         tab = .history
+        isManaging = false
+        isClearing = false
         pane = .preview
         marks = []
+        clearFilter()
         query = ""
     }
 
     func show(_ newTab: PanelTab) {
         tab = newTab
         marks = []
+        clearFilter()
+        if newTab == .files { loadFiles() }
         closePane()
         query = ""
+    }
+
+    func manageSnippets() {
+        show(.snippets)
+        isManaging = true
     }
 
     /// ピン留めを上に置いたまま、最新の履歴から選び始める。
@@ -100,22 +156,83 @@ final class PanelModel {
     }
 
     private func historyRows() -> [Row] {
-        let pinned = Set(store.pins.map(\.id))
-        let entries = store.pins + store.entries.filter { !pinned.contains($0.id) }
+        let pinned = Set(store.shownPins.map(\.id))
+        let entries = store.shownPins + store.shownEntries.filter { !pinned.contains($0.id) }
 
         return entries
-            .map { Row(id: $0.id, content: $0.content, copiedAt: $0.copiedAt, imageText: imageText($0.content), isPinned: pinned.contains($0.id)) }
-            .filter { Search.matches($0.content, imageText: $0.imageText, query: query) }
+            .map {
+                Row(id: $0.id, content: $0.content, copiedAt: $0.copiedAt, kind: Kind($0.content),
+                    imageText: imageText($0.content), isPinned: pinned.contains($0.id))
+            }
+            .filter { filter.passes($0.content, kind: $0.kind) && Search.matches($0.content, imageText: $0.imageText, query: query) }
     }
 
     private func snippetRows() -> [Row] {
         store.snippets
             .filter { Search.matches($0.content, label: $0.folder + "\n" + $0.name, imageText: imageText($0.content), query: query) }
-            .map { Row(id: $0.id.uuidString, content: $0.content, copiedAt: nil, imageText: imageText($0.content), snippet: $0) }
+            .map { Row(id: $0.id.uuidString, content: $0.content, copiedAt: nil, kind: Kind($0.content), imageText: imageText($0.content), snippet: $0) }
+    }
+
+    private func fileRows() -> [Row] {
+        files
+            .filter { Search.matches(.text(($0 as NSString).lastPathComponent), query: query) }
+            .map { Row(id: "file:" + $0, content: .files([$0]), copiedAt: nil, kind: .file) }
+    }
+
+    /// フォルダへのアクセスの許可を待つことがあるので、裏で探す。
+    private func loadFiles() {
+        let folders = settings.folders
+        Task { @MainActor [weak self] in
+            let found = await Task.detached { RecentFiles.list(in: folders) }.value
+            self?.files = found
+            self?.reload()
+        }
     }
 
     private func imageText(_ content: Entry.Content) -> String {
         if case .image(let name) = content { store.text(ofImage: name) ?? "" } else { "" }
+    }
+
+    // MARK: 絞り込みと表示
+
+    func toggleFilter() {
+        guard tab == .history else { return }
+        if isFilterOpen { clearFilter() } else { isFilterOpen = true }
+        restart()
+    }
+
+    func closeFilter() {
+        clearFilter()
+        restart()
+    }
+
+    func setFilter(_ change: (inout Filter) -> Void) {
+        change(&filter)
+        restart()
+    }
+
+    /// 絞り込みを開いている間の 1 文字のキー。使ったら true。
+    func pickFilter(_ letter: String) -> Bool {
+        let kinds: [String: Kind] = ["t": .text, "u": .url, "c": .color, "i": .image, "f": .file]
+        guard isFilterOpen, letter == "a" || kinds[letter] != nil else { return false }
+        setFilter { $0.kind = kinds[letter] }
+        return true
+    }
+
+    private func clearFilter() {
+        isFilterOpen = false
+        filter = Filter()
+    }
+
+    private func restart() {
+        anchor = nil
+        reload()
+        selection = firstChoice
+    }
+
+    func toggleExpanded() {
+        isExpanded.toggle()
+        onResize()
     }
 
     // MARK: 選択
@@ -164,6 +281,8 @@ final class PanelModel {
     }
 
     func send(paste: Bool) {
+        if isManaging && tab == .snippets && paste { return editSelected() }
+
         let chosen = chosen
         guard !chosen.isEmpty else { return }
 
@@ -228,6 +347,30 @@ final class PanelModel {
         change { try store.remove(Entry(content: selected.content, copiedAt: copiedAt)) }
     }
 
+    func setTemporary(_ on: Bool) {
+        store.setTemporary(on)
+        isTemporary = on
+        StoredImage.forgetAll()
+        marks = []
+        restart()
+    }
+
+    /// 続けて 2 回押されたら、履歴をすべて消す。
+    func clearHistory() {
+        guard tab == .history else { return }
+        guard isClearing else {
+            isClearing = true
+            return
+        }
+        isClearing = false
+        marks = []
+        change { try store.removeAll() }
+    }
+
+    func cancelClearing() {
+        if isClearing { isClearing = false }
+    }
+
     /// 選んでいる履歴を定型文に登録する。
     func registerSelected() {
         guard tab == .history, let selected else { return }
@@ -240,9 +383,76 @@ final class PanelModel {
         pane = .snippet(Snippet(content: .text("")), isNew: true)
     }
 
-    func editSnippet() {
-        if let snippet = selected?.snippet {
+    /// 種類に合った編集の画面を出す。
+    func editSelected() {
+        guard let selected else { return }
+        if let snippet = selected.snippet {
             pane = .snippet(snippet, isNew: false)
+        } else if let picture = picture(of: selected) {
+            pane = .editImage(EditableImage(id: selected.id, data: picture))
+        } else if case .text(let text) = selected.content {
+            pane = selected.kind == .color ? .editColor(text) : .editText(text)
+        }
+    }
+
+    func canEdit(_ row: Row) -> Bool {
+        row.kind != .file || imageFile(row) != nil
+    }
+
+    func editColor(_ text: String) {
+        pane = .editColor(text)
+    }
+
+    /// 最新の履歴を編集する。
+    func editNewest() {
+        selection = firstChoice
+        editSelected()
+    }
+
+    func showSettings() {
+        if pane == .settings { closePane() } else { pane = .settings }
+    }
+
+    private func picture(of row: Row) -> Data? {
+        if case .image(let name) = row.content { return store.image(name) }
+        return imageFile(row).flatMap { try? Data(contentsOf: $0) }
+    }
+
+    /// 1 つだけの画像ファイル。
+    func imageFile(_ row: Row) -> URL? {
+        guard case .files(let paths) = row.content, paths.count == 1 else { return nil }
+        let url = URL(fileURLWithPath: paths[0])
+        return UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true ? url : nil
+    }
+
+    // MARK: URL
+
+    func openURL() {
+        guard let selected, selected.kind == .url, case .text(let text) = selected.content, let url = Kind.webURL(text) else { return }
+        onClose()
+        NSWorkspace.shared.open(url)
+    }
+
+    /// 設定でオンのときだけ、選んだまま少し止まった URL を調べる。
+    @MainActor
+    func loadPageInfo(_ row: Row) async {
+        guard settings.showsPageInfo, case .text(let text) = row.content, let url = Kind.webURL(text), pageInfos[url] == nil else { return }
+        try? await Task.sleep(for: .milliseconds(500))
+        if Task.isCancelled { return }
+        pageInfos[url] = await PageInfo.load(url)
+    }
+
+    func pageInfo(_ row: Row) -> PageInfo? {
+        guard settings.showsPageInfo, row.kind == .url, case .text(let text) = row.content else { return nil }
+        return Kind.webURL(text).flatMap { pageInfos[$0] }
+    }
+
+    private func saveSettings() {
+        do {
+            try settings.save(to: settingsFile)
+        } catch {
+            NSLog("Omapeta: 設定を保存できませんでした: \(error)")
+            NSSound.beep()
         }
     }
 

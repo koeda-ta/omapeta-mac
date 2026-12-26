@@ -6,6 +6,13 @@ public final class HistoryStore {
     public private(set) var pins: [Entry] = []
     public private(set) var snippets: [Snippet] = []
     private var imageTexts: [String: ImageText] = [:]
+    /// 一時的な履歴。メモリの中だけに置くので、やめるか終了すると消える。
+    private var temporary: Temporary?
+
+    private struct Temporary {
+        var entries: [Entry] = []
+        var images: [String: Data] = [:]
+    }
 
     private let directory: URL
     private let vault: Vault
@@ -44,20 +51,66 @@ public final class HistoryStore {
 
     public func add(_ content: Entry.Content) throws {
         let entry = Entry(content: content)
+        if temporary != nil {
+            replaceTemporary(with: [entry] + shownEntries.filter { $0.id != entry.id }.prefix(limit - 1))
+            return
+        }
         try replace(with: trimmed([entry] + entries.filter { $0.id != entry.id }))
     }
 
     public func addImage(png: Data) throws {
+        if temporary != nil {
+            let name = imageName(png)
+            temporary?.images[name] = png
+            return try add(.image(name))
+        }
         try add(.image(storeImage(png)))
     }
 
     public func remove(_ entry: Entry) throws {
-        try replace(with: entries.filter { $0.id != entry.id })
+        if temporary != nil {
+            replaceTemporary(with: shownEntries.filter { $0.id != entry.id })
+        } else {
+            try replace(with: entries.filter { $0.id != entry.id })
+        }
+    }
+
+    /// 履歴をすべて消す。ピン留めと定型文は残す。
+    public func removeAll() throws {
+        if temporary != nil {
+            replaceTemporary(with: [])
+        } else {
+            try replace(with: [])
+        }
+    }
+
+    // MARK: 一時的な履歴
+
+    public var isTemporary: Bool { temporary != nil }
+
+    /// 一時的な履歴の間は、普段の履歴とピン留めを隠す。
+    public var shownEntries: [Entry] { temporary?.entries ?? entries }
+    public var shownPins: [Entry] { temporary == nil ? pins : [] }
+
+    public func setTemporary(_ on: Bool) {
+        temporary = on ? temporary ?? Temporary() : nil
+    }
+
+    private func replaceTemporary(with updated: [Entry]) {
+        let used = Set(updated.compactMap { if case .image(let name) = $0.content { name } else { nil } })
+        let images = temporary?.images.filter { used.contains($0.key) } ?? [:]
+        temporary = Temporary(entries: updated, images: images)
+    }
+
+    /// 一時的な履歴の画像でも、自分でピン留めや登録をしたものは保存する。
+    private func keep(_ content: Entry.Content) throws {
+        if case .image(let name) = content, let png = temporary?.images[name] { _ = try storeImage(png) }
     }
 
     // MARK: ピン留めと定型文
 
     public func togglePin(_ entry: Entry) throws {
+        try keep(entry.content)
         let others = pins.filter { $0.id != entry.id }
         let updated = others.count < pins.count ? others : [entry] + pins
 
@@ -69,6 +122,7 @@ public final class HistoryStore {
 
     /// 同じ id があれば置き換える。
     public func save(_ snippet: Snippet) throws {
+        try keep(snippet.content)
         var updated = snippets.filter { $0.id != snippet.id }
         updated.append(snippet)
         updated.sort { ($0.folder, $0.name) < ($1.folder, $1.name) }
@@ -83,6 +137,7 @@ public final class HistoryStore {
 
     /// 復号した PNG。
     public func image(_ name: String) -> Data? {
+        if let png = temporary?.images[name] { return png }
         guard let data = try? Data(contentsOf: imageURL(name)) else { return nil }
         return Vault.isSealed(data) ? try? vault.open(data, name: name) : data
     }
@@ -109,9 +164,13 @@ public final class HistoryStore {
     }
 
     private func storeImage(_ png: Data) throws -> String {
-        let name = vault.digest(png) + ".png"
+        let name = imageName(png)
         try writePrivately(vault.seal(png, name: name), to: imageURL(name))
         return name
+    }
+
+    private func imageName(_ png: Data) -> String {
+        vault.digest(png) + ".png"
     }
 
     private func imageURL(_ name: String) -> URL {

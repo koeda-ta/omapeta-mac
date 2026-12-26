@@ -8,9 +8,9 @@ struct DeviceList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("送るもの").font(.caption).foregroundStyle(.secondary)
+            Text(L("送るもの", "To send")).font(.caption).foregroundStyle(.secondary)
             Text(summary).lineLimit(4)
-            Text("LocalSend の送り先").font(.headline).padding(.top, 8)
+            Text(L("LocalSend の送り先", "Send to")).font(.headline).padding(.top, 8)
             devices
             Spacer()
         }
@@ -22,7 +22,8 @@ struct DeviceList: View {
     private var devices: some View {
         if let found = model.devices {
             if found.isEmpty {
-                Text("端末が見つかりません。相手の LocalSend を開き、同じネットワークにつないでください")
+                Text(L("端末が見つかりません。相手の LocalSend を開き、同じネットワークにつないでください",
+                       "No devices found. Open LocalSend on the other device, on the same network"))
                     .foregroundStyle(.secondary)
             }
             ScrollView {
@@ -32,7 +33,7 @@ struct DeviceList: View {
                 }
             }
         } else {
-            ProgressView("探しています").controlSize(.small)
+            ProgressView(L("探しています", "Looking for devices")).controlSize(.small)
         }
     }
 
@@ -49,7 +50,7 @@ struct DeviceList: View {
         contents.map { content in
             switch content {
             case .text(let text): String(text.prefix(300)).trimmingCharacters(in: .whitespacesAndNewlines)
-            case .image: "画像"
+            case .image: L("画像", "Image")
             case .files(let paths): paths.map { URL(fileURLWithPath: $0).lastPathComponent }.joined(separator: "\n")
             }
         }.joined(separator: "\n")

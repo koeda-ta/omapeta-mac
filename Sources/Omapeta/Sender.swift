@@ -12,10 +12,10 @@ enum Sender {
         Task {
             do {
                 try await LocalSend.send(payloads, to: device, as: alias)
-                await notify("\(device.alias) に送りました")
+                await notify(L("\(device.alias) に送りました", "Sent to \(device.alias)"))
             } catch {
                 NSLog("Omapeta: 送れませんでした: \(error)")
-                await reportFailure("\(device.alias) に送れませんでした: \(error.localizedDescription)")
+                await reportFailure(L("\(device.alias) に送れませんでした: ", "Could not send to \(device.alias): ") + error.localizedDescription)
             }
         }
     }

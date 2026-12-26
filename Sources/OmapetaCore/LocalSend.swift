@@ -29,12 +29,12 @@ public enum LocalSend {
 
         public var errorDescription: String? {
             switch self {
-            case .pinRequired: "PIN が必要な端末には送れません"
-            case .rejected: "相手に断られました"
-            case .busy: "相手がほかの受信中です"
-            case .unexpected(let status): "相手がエラーを返しました（\(status)）"
-            case .notAFile(let name): "\(name) は送れません（ないか、フォルダです）"
-            case .imageMissing: "画像を読めませんでした"
+            case .pinRequired: L("PIN が必要な端末には送れません", "Devices that ask for a PIN are not supported")
+            case .rejected: L("相手に断られました", "The other device declined")
+            case .busy: L("相手がほかの受信中です", "The other device is busy")
+            case .unexpected(let status): L("相手がエラーを返しました（\(status)）", "The other device returned an error (\(status))")
+            case .notAFile(let name): L("\(name) は送れません（ないか、フォルダです）", "\(name) cannot be sent (missing, or a folder)")
+            case .imageMissing: L("画像を読めませんでした", "The image could not be read")
             }
         }
     }

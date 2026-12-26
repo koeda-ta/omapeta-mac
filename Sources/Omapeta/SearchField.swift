@@ -8,6 +8,7 @@ struct SearchField: NSViewRepresentable {
     /// 値が変わると、検索欄を空にしてキー入力を戻す。
     let focus: Int
     let query: String
+    let placeholder: String
 
     func makeCoordinator() -> Coordinator {
         Coordinator(model: model)
@@ -15,7 +16,6 @@ struct SearchField: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSTextField {
         let field = FocusingTextField()
-        field.placeholderString = "履歴を検索"
         field.font = .systemFont(ofSize: 20)
         field.isBordered = false
         field.drawsBackground = false
@@ -27,6 +27,7 @@ struct SearchField: NSViewRepresentable {
     }
 
     func updateNSView(_ field: NSTextField, context: Context) {
+        field.placeholderString = placeholder
         if field.stringValue != query {
             field.stringValue = query
         }
@@ -108,6 +109,8 @@ struct SearchField: NSViewRepresentable {
         private func cancel(_ textView: NSTextView) {
             if !model.marks.isEmpty {
                 model.clearMarks()
+            } else if textView.string.isEmpty && model.isFilterOpen {
+                model.closeFilter()
             } else if textView.string.isEmpty {
                 model.onClose()
             } else {

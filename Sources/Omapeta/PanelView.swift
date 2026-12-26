@@ -3,37 +3,75 @@ import OmapetaCore
 import SwiftUI
 
 struct PanelView: View {
+    static let titleBarHeight: CGFloat = 28
+    static let normalSize = CGSize(width: 760, height: 520 + titleBarHeight)
+    static let expandedSize = CGSize(width: 1120, height: 800 + titleBarHeight)
+
     let model: PanelModel
 
     var body: some View {
         VStack(spacing: 0) {
-            header.padding(14)
+            // タイトルと閉じるボタンは、ウィンドウが上に重ねて描く。
+            Color.primary.opacity(0.08).frame(height: Self.titleBarHeight)
+            header.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 8)
+            tabs.padding(.horizontal, 14).padding(.bottom, 8)
+            if model.isFilterOpen {
+                FilterBar(model: model).padding(.horizontal, 14).padding(.bottom, 8)
+            }
             Divider()
             HStack(spacing: 0) {
-                list.frame(width: 340)
+                list.frame(width: model.isExpanded ? 500 : 340)
                 Divider()
                 side.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             Divider()
             Text(hint)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(model.isClearing ? Color.red : Color.secondary)
                 .padding(6)
         }
-        .frame(width: 760, height: 480)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.regularMaterial)
     }
 
+    // MARK: 上の段
+
     private var header: some View {
         HStack(spacing: 12) {
-            SearchField(model: model, focus: model.searchFocus, query: model.query)
-                .frame(height: 26)
+            SearchField(model: model, focus: model.searchFocus, query: model.query, placeholder: placeholder).frame(height: 26)
             if !model.marks.isEmpty {
-                Text("\(model.marks.count) 件選択").foregroundStyle(.secondary)
+                Text(L("\(model.marks.count) 件選択", "\(model.marks.count) selected")).foregroundStyle(.secondary)
             }
-            tabButton("履歴 ⌘1", .history)
-            tabButton("定型文 ⌘2", .snippets)
+            icon("clock.badge.xmark", model.isTemporary ? L("一時的な履歴をやめて消す ⌘L", "End temporary history and erase it ⌘L")
+                 : L("一時的な履歴を始める ⌘L", "Start temporary history ⌘L"), isOn: model.isTemporary) { model.setTemporary(!model.isTemporary) }
+            icon("text.viewfinder", L("画面の文字を読み取る", "Read text on screen")) { model.onCaptureText() }
+            icon("eyedropper", L("画面の色を取る", "Pick a color on screen")) { model.onPickColor() }
+            icon("gearshape", L("設定 ⌘,", "Settings ⌘,"), isOn: model.pane == .settings) { model.showSettings() }
         }
+    }
+
+    private var placeholder: String {
+        switch model.tab {
+        case .history: L("履歴を検索（画像内の文字も）", "Search clipboard, including text in images")
+        case .snippets: L("定型文を検索", "Search snippets")
+        case .files: L("最近のファイルを検索", "Search recent files")
+        }
+    }
+
+    private var tabs: some View {
+        HStack(spacing: 14) {
+            tabButton(L("履歴 ⌘1", "History ⌘1"), .history)
+            tabButton(L("定型文 ⌘2", "Snippets ⌘2"), .snippets)
+            tabButton(L("ファイル ⌘3", "Files ⌘3"), .files)
+            if model.tab == .history {
+                icon("line.3.horizontal.decrease.circle", L("絞り込み ⌘T", "Filter ⌘T"), isOn: model.isFilterOpen) { model.toggleFilter() }
+            }
+            if model.tab == .snippets {
+                Button(L("新しい定型文", "New snippet")) { model.newSnippet() }.controlSize(.small)
+            }
+            Spacer()
+        }
+        .frame(height: 18)
     }
 
     private func tabButton(_ title: String, _ tab: PanelTab) -> some View {
@@ -42,15 +80,48 @@ struct PanelView: View {
             .foregroundStyle(model.tab == tab ? Color.accentColor : Color.secondary)
     }
 
+    private func icon(_ name: String, _ label: String, isOn: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: name) }
+            .buttonStyle(.plain)
+            .foregroundStyle(isOn ? Color.accentColor : Color.secondary)
+            .help(label)
+            .accessibilityLabel(label)
+    }
+
     private var hint: String {
         switch model.pane {
-        case .snippet: "⌘↩ 保存　esc 戻る"
-        case .fill: "⌘↩ 貼り付け　esc 戻る"
-        case .send: "↑↓ 端末を選ぶ　↩ 送る　esc 戻る"
-        case .preview where model.tab == .snippets: "↩ 貼り付け　⇥ 複数選択　⌘N 新規　⌘E 編集　⌘↩ LocalSend"
-        case .preview: "↩ 貼り付け　⇧↩ コピー　⇥ 複数選択　⌘P ピン留め　⌘S 定型文　⌘↩ LocalSend　⌘⌫ 削除"
+        case .snippet: L("⌘↩ 保存　esc 戻る", "⌘↩ Save   esc Back")
+        case .fill, .editText, .editImage: L("⌘↩ 貼り付け　esc 戻る", "⌘↩ Paste   esc Back")
+        case .editColor: L("↑↓ 形式を選ぶ　↩ 貼り付け　⇧↩ コピー　esc 戻る", "↑↓ Format   ↩ Paste   ⇧↩ Copy   esc Back")
+        case .send: L("↑↓ 端末を選ぶ　↩ 送る　esc 戻る", "↑↓ Device   ↩ Send   esc Back")
+        case .settings: L("esc 戻る", "esc Back")
+        case .preview: listHint
         }
     }
+
+    private var listHint: String {
+        if model.isClearing {
+            return L("もう一度 ⇧⌘⌫ を押すと、履歴をすべて消します（ピン留めは残ります）", "Press ⇧⌘⌫ again to erase all history (pins stay)")
+        }
+        switch model.tab {
+        case .history where model.isTemporary:
+            return L("一時的な履歴を使用中　普段の履歴とピン留めは隠しています　⌘L やめて消す",
+                     "Temporary history is on   Your usual history and pins are hidden   ⌘L End and erase")
+        case .history where model.isFilterOpen && model.query.isEmpty:
+            return L("T 文章　U URL　C 色　I 画像　F ファイル　A すべて", "T Text   U URL   C Color   I Image   F File   A All")
+        case .history:
+            return L("↩ 貼り付け　⇥ 複数選択　⌘E 編集　⌘P ピン留め　⌘S 定型文　⌘T 絞り込み　⌘⌫ 削除　space 拡大",
+                     "↩ Paste   ⇥ Select   ⌘E Edit   ⌘P Pin   ⌘S Snippet   ⌘T Filter   ⌘⌫ Delete   space Expand")
+        case .snippets where model.isManaging:
+            return L("↩ 編集　⌘N 新規　esc 閉じる", "↩ Edit   ⌘N New   esc Close")
+        case .snippets:
+            return L("↩ 貼り付け　⇥ 複数選択　⌘N 新規　⌘E 編集　⌘↩ LocalSend", "↩ Paste   ⇥ Select   ⌘N New   ⌘E Edit   ⌘↩ LocalSend")
+        case .files:
+            return L("↩ 貼り付け　⇥ 複数選択　⌘E 画像を編集　⌘↩ LocalSend", "↩ Paste   ⇥ Select   ⌘E Edit image   ⌘↩ LocalSend")
+        }
+    }
+
+    // MARK: 一覧
 
     private var list: some View {
         ScrollViewReader { scroller in
@@ -58,7 +129,7 @@ struct PanelView: View {
                 LazyVStack(spacing: 2) {
                     ForEach(Array(model.rows.enumerated()), id: \.element.id) { index, row in
                         RowView(row: row, model: model, isSelected: index == model.selection)
-                            .onTapGesture { click(index) }
+                            .overlay(RowMouseArea(row: row, model: model) { click(index, withCommand: $0) })
                     }
                 }
                 .padding(6)
@@ -69,16 +140,19 @@ struct PanelView: View {
         }
     }
 
-    private func click(_ index: Int) {
-        if model.pane != .preview { model.closePane() }
+    private func click(_ index: Int, withCommand: Bool) {
+        let wasOpen = model.pane != .preview
+        if wasOpen { model.closePane() }
         model.select(index)
 
-        if NSEvent.modifierFlags.contains(.command) {
+        if withCommand {
             model.toggleMark()
-        } else {
+        } else if !wasOpen {
             model.send(paste: true)
         }
     }
+
+    // MARK: 右側
 
     @ViewBuilder
     private var side: some View {
@@ -89,128 +163,104 @@ struct PanelView: View {
             FillForm(template: template, model: model).id(template)
         case .send(let contents):
             DeviceList(contents: contents, model: model)
+        case .editText(let text):
+            TextEditPane(text: text, model: model).id(text)
+        case .editColor(let text):
+            ColorEditPane(text: text, model: model).id(text)
+        case .editImage(let picture):
+            ImageEditPane(picture: picture, model: model).id(picture.id)
+        case .settings:
+            SettingsView(model: model)
         case .preview:
             if let row = model.selected {
-                VStack(alignment: .trailing, spacing: 8) {
-                    PreviewView(content: row.content, model: model)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    Button("LocalSend で送る ⌘↩") { model.openSend() }
-                }
-                .padding(14)
+                preview(row)
             } else {
                 Text(emptyMessage).foregroundStyle(.secondary)
             }
         }
     }
 
-    private var emptyMessage: String {
-        if !model.query.isEmpty { return "見つかりません" }
-        return model.tab == .history ? "コピーすると、ここに残ります" : "⌘N で定型文を作れます"
-    }
-}
-
-private struct RowView: View {
-    let row: Row
-    let model: PanelModel
-    let isSelected: Bool
-
-    var body: some View {
-        HStack(spacing: 8) {
-            icon.frame(width: 36, height: 28)
-            VStack(alignment: .leading, spacing: 0) {
-                if let folder = row.snippet?.folder, !folder.isEmpty {
-                    Text(folder).font(.caption).opacity(0.65)
+    private func preview(_ row: Row) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let info = model.pageInfo(row) { PageInfoView(info: info) }
+            PreviewView(content: row.content, model: model, imageFile: model.imageFile(row))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            HStack {
+                if model.canEdit(row) {
+                    Button(L("編集 ⌘E", "Edit ⌘E")) { model.editSelected() }
                 }
-                Text(title).lineLimit(1)
-            }
-            Spacer(minLength: 0)
-            if let number = model.markNumber(row) {
-                Text("\(number)")
-                    .font(.caption.bold())
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.white)
-                    .frame(minWidth: 20, minHeight: 20)
-                    .background(isSelected ? Color.white : Color.accentColor, in: Capsule())
-            }
-            if row.isPinned {
-                Image(systemName: "pin.fill").font(.caption)
+                if row.kind == .url {
+                    Button(L("ブラウザで開く ⌘R", "Open ⌘R")) { model.openURL() }
+                }
+                Spacer()
+                Button(L("LocalSend で送る ⌘↩", "Send with LocalSend ⌘↩")) { model.openSend() }
             }
         }
-        .padding(.horizontal, 8)
-        .frame(height: 40)
-        .foregroundStyle(isSelected ? Color.white : Color.primary)
-        .background(isSelected ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-        .contentShape(Rectangle())
+        .padding(14)
+        .task(id: row.id) { await model.loadPageInfo(row) }
     }
 
-    @ViewBuilder
-    private var icon: some View {
-        switch row.content {
-        case .text: Image(systemName: "text.alignleft")
-        case .files: Image(systemName: "doc")
-        case .image(let name): Thumbnail(name: name, model: model)
-        }
-    }
-
-    private var title: String {
-        if let name = row.snippet?.name, !name.isEmpty { return name }
-
-        switch row.content {
-        case .text(let text):
-            return oneLine(text)
-        case .image where !row.imageText.isEmpty:
-            return oneLine(row.imageText)
-        case .image:
-            return "画像　" + (row.copiedAt?.formatted(date: .abbreviated, time: .shortened) ?? "")
-        case .files(let paths):
-            return paths.count == 1 ? URL(fileURLWithPath: paths[0]).lastPathComponent : "\(paths.count) 個のファイル"
-        }
-    }
-
-    private func oneLine(_ text: String) -> String {
-        text.prefix(200).split(whereSeparator: \.isWhitespace).joined(separator: " ")
-    }
-}
-
-struct PreviewView: View {
-    let content: Entry.Content
-    let model: PanelModel
-
-    var body: some View {
-        switch content {
-        case .text(let text):
-            scrollingText(String(text.prefix(Search.textLimit)))
-        case .files(let paths):
-            scrollingText(paths.joined(separator: "\n"))
-        case .image(let name):
-            Thumbnail(name: name, model: model)
-        }
-    }
-
-    private func scrollingText(_ text: String) -> some View {
-        ScrollView {
-            Text(text).frame(maxWidth: .infinity, alignment: .leading)
+    private var emptyMessage: String {
+        if !model.query.isEmpty { return L("見つかりません", "No matches") }
+        switch model.tab {
+        case .history where model.filter != Filter(): return L("条件に合う履歴はありません", "Nothing matches this filter")
+        case .history where model.isTemporary:
+            return L("一時的な履歴です。ここでコピーした内容は、やめると消えます", "Temporary history. What you copy now is erased when you end it")
+        case .history: return L("コピーすると、ここに残ります", "What you copy appears here")
+        case .snippets: return L("⌘N で定型文を作れます", "Press ⌘N to write a snippet")
+        case .files: return L("ファイルがありません。設定でフォルダを登録できます", "No files. Add folders in settings")
         }
     }
 }
 
-private struct Thumbnail: View {
-    private static let cache = NSCache<NSString, NSImage>()
-
-    let name: String
+/// 種類と文字数での絞り込み。
+private struct FilterBar: View {
     let model: PanelModel
 
-    var body: some View {
-        if let image = load() {
-            Image(nsImage: image).resizable().scaledToFit()
-        } else {
-            Image(systemName: "photo")
-        }
+    private var kinds: [(kind: Kind?, name: String)] {
+        [(nil, L("すべて", "All")), (.text, L("文章", "Text")), (.url, "URL"), (.color, L("色", "Color")),
+         (.image, L("画像", "Image")), (.file, L("ファイル", "File"))]
     }
 
-    private func load() -> NSImage? {
-        if let cached = Self.cache.object(forKey: name as NSString) { return cached }
-        guard let image = model.image(name).flatMap(NSImage.init(data:)) else { return nil }
-        Self.cache.setObject(image, forKey: name as NSString)
-        return image
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(kinds, id: \.name) { item in
+                Button(item.name) { model.setFilter { $0.kind = item.kind } }
+                    .tint(model.filter.kind == item.kind ? .accentColor : nil)
+                    .buttonStyle(.bordered)
+                    .fontWeight(model.filter.kind == item.kind ? .bold : .regular)
+            }
+            // 短い側を細かく選べるよう、値は 2 乗で増やす。
+            Slider(value: Binding(get: { Double(model.filter.length).squareRoot() },
+                                  set: { value in model.setFilter { $0.length = Int(value.rounded() * value.rounded()) } }), in: 0...45)
+                .frame(maxWidth: 150)
+            Button(lengthName) { model.setFilter { $0.isMaximum.toggle() } }
+        }
+        .controlSize(.small)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var lengthName: String {
+        let length = model.filter.length
+        if length == 0 { return L("文字数", "Length") }
+        return model.filter.isMaximum ? L("\(length) 文字以下", "Up to \(length) characters") : L("\(length) 文字以上", "\(length)+ characters")
+    }
+}
+
+private struct PageInfoView: View {
+    let info: PageInfo
+
+    var body: some View {
+        if !info.title.isEmpty || !info.summary.isEmpty {
+            HStack(alignment: .top) {
+                if let icon = info.icon.flatMap(NSImage.init(data:)) {
+                    Image(nsImage: icon).resizable().scaledToFit().frame(width: 20, height: 20)
+                }
+                VStack(alignment: .leading) {
+                    Text(info.title).bold().lineLimit(3)
+                    Text(info.summary).foregroundStyle(.secondary).lineLimit(5)
+                }
+            }
+        }
     }
 }

@@ -31,12 +31,12 @@ public struct Exclusion {
         activations = Array((activations + [(date, bundleID)]).suffix(50))
     }
 
-    public func rejects(types: [String], sourceApp: String?, at date: Date = Date()) -> Bool {
+    public func rejects(types: [String], sourceApp: String?, excluded: Set<String> = passwordManagers, at date: Date = Date()) -> Bool {
         if types.contains(where: Self.secretTypes.contains) { return true }
 
         var apps = recentApps(at: date)
         if let sourceApp { apps.insert(sourceApp) }
-        return !apps.isDisjoint(with: Self.passwordManagers)
+        return !apps.isDisjoint(with: excluded)
     }
 
     private func recentApps(at date: Date) -> Set<String> {

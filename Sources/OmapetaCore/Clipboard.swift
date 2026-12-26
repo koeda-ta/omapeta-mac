@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 
 /// NSPasteboard の読み書き。
 public enum Clipboard {
@@ -46,6 +47,12 @@ public enum Clipboard {
         }
     }
 
+    /// 変換した画像を、その形式のまま入れる。
+    public static func write(_ data: Data, type: UTType, to pasteboard: NSPasteboard) -> Bool {
+        pasteboard.clearContents()
+        return pasteboard.setData(data, forType: .init(type.identifier))
+    }
+
     private static func filePaths(_ pasteboard: NSPasteboard) -> [String] {
         let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
         let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL] ?? []
@@ -67,8 +74,15 @@ public enum Clipboard {
 
     private static func pngImage(_ pasteboard: NSPasteboard) -> Data? {
         let png = pasteboard.data(forType: .png)
-            ?? pasteboard.data(forType: .tiff).flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }
+            ?? imageData(pasteboard).flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }
         guard let png, png.count <= maxBytes else { return nil }
         return png
+    }
+
+    /// TIFF を優先し、なければ JPEG や HEIC など、入っている画像を使う。
+    private static func imageData(_ pasteboard: NSPasteboard) -> Data? {
+        if let tiff = pasteboard.data(forType: .tiff) { return tiff }
+        let type = pasteboard.types?.first { UTType($0.rawValue)?.conforms(to: .image) == true }
+        return type.flatMap(pasteboard.data(forType:))
     }
 }

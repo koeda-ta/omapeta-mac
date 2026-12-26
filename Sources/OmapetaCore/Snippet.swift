@@ -29,6 +29,15 @@ public enum Placeholders {
         return names
     }
 
+    /// 日付と時刻には、今の値を最初から入れておく。
+    public static func preset(_ name: String, now: Date = Date()) -> String {
+        switch name.lowercased() {
+        case "日付", "今日", "date", "today": now.formatted(date: .numeric, time: .omitted)
+        case "時刻", "time": now.formatted(date: .omitted, time: .shortened)
+        default: ""
+        }
+    }
+
     public static func fill(_ text: String, with values: [String: String]) -> String {
         text.replacing(pattern) { match in
             values[match.1.trimmingCharacters(in: .whitespaces)] ?? String(match.0)

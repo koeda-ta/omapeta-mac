@@ -9,10 +9,10 @@ public struct Vault: Sendable {
 
         public var errorDescription: String? {
             switch self {
-            case .damaged(let name): "\(name) を復号できません。鍵が違うか、ファイルが壊れています"
-            case .keyMissing: "履歴を復号する鍵が、キーチェーンにありません"
+            case .damaged(let name): L("\(name) を復号できません。鍵が違うか、ファイルが壊れています", "\(name) could not be decrypted. The key is wrong or the file is damaged")
+            case .keyMissing: L("履歴を復号する鍵が、キーチェーンにありません", "The key for your history is not in the keychain")
             case .keychain(let status):
-                "キーチェーンの鍵を使えません: \(SecCopyErrorMessageString(status, nil) as String? ?? "\(status)")"
+                L("キーチェーンの鍵を使えません: ", "The keychain key cannot be used: ") + (SecCopyErrorMessageString(status, nil) as String? ?? "\(status)")
             }
         }
     }
