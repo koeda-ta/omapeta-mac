@@ -4,6 +4,7 @@ import OmapetaCore
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var recorder: Recorder?
+    private var indexer: ImageIndexer?
     private var panel: PanelController?
     private var hotKey: HotKey?
 
@@ -12,7 +13,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let store = try openStore()
             let model = PanelModel(store: store)
             panel = PanelController(model: model)
-            recorder = Recorder(store: store) { model.reload() }
+            let indexer = ImageIndexer(store: store) { model.reload() }
+            recorder = Recorder(store: store) {
+                model.reload()
+                indexer.readNext()
+            }
+            indexer.readNext()
+            self.indexer = indexer
         } catch {
             NSAlert(error: error).runModal()
             NSApp.terminate(nil)

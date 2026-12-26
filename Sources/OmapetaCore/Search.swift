@@ -5,10 +5,12 @@ public enum Search {
     public static let textLimit = 8192
 
     /// 空白で区切ったすべての語を含むかを返す。全角・半角と大文字・小文字は区別しない。
-    /// label には、定型文のフォルダ名と名前を渡す。
-    public static func matches(_ content: Entry.Content, label: String = "", query: String) -> Bool {
+    /// label には定型文のフォルダ名と名前、imageText には画像から読み取った文字を渡す。
+    public static func matches(_ content: Entry.Content, label: String = "", imageText: String = "", query: String) -> Bool {
         let text = fold(label + "\n" + searchableText(content))
-        return fold(query).split(whereSeparator: \.isWhitespace).allSatisfy { text.contains($0) }
+        // 読み取った文字には、写真の中の位置によって空白や改行が入るので、除いて比べる。
+        let inImage = fold(imageText).filter { !$0.isWhitespace }
+        return fold(query).split(whereSeparator: \.isWhitespace).allSatisfy { text.contains($0) || inImage.contains($0) }
     }
 
     private static func searchableText(_ content: Entry.Content) -> String {

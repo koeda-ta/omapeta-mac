@@ -19,6 +19,8 @@ struct Row: Identifiable, Equatable {
     let id: String
     let content: Entry.Content
     let copiedAt: Date?
+    /// 画像から読み取った文字。
+    var imageText = ""
     var isPinned = false
     var snippet: Snippet?
 }
@@ -102,14 +104,18 @@ final class PanelModel {
         let entries = store.pins + store.entries.filter { !pinned.contains($0.id) }
 
         return entries
-            .filter { Search.matches($0.content, query: query) }
-            .map { Row(id: $0.id, content: $0.content, copiedAt: $0.copiedAt, isPinned: pinned.contains($0.id)) }
+            .map { Row(id: $0.id, content: $0.content, copiedAt: $0.copiedAt, imageText: imageText($0.content), isPinned: pinned.contains($0.id)) }
+            .filter { Search.matches($0.content, imageText: $0.imageText, query: query) }
     }
 
     private func snippetRows() -> [Row] {
         store.snippets
-            .filter { Search.matches($0.content, label: $0.folder + "\n" + $0.name, query: query) }
-            .map { Row(id: $0.id.uuidString, content: $0.content, copiedAt: nil, snippet: $0) }
+            .filter { Search.matches($0.content, label: $0.folder + "\n" + $0.name, imageText: imageText($0.content), query: query) }
+            .map { Row(id: $0.id.uuidString, content: $0.content, copiedAt: nil, imageText: imageText($0.content), snippet: $0) }
+    }
+
+    private func imageText(_ content: Entry.Content) -> String {
+        if case .image(let name) = content { store.text(ofImage: name) ?? "" } else { "" }
     }
 
     // MARK: 選択

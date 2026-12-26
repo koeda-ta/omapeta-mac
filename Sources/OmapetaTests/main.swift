@@ -125,6 +125,34 @@ check(Placeholders.fill("{{宛名}} 様 {{日付}}", with: ["宛名": "山田"])
 check(PasteGroups.make([.text("a"), .text("b"), .image("1"), .image("2"), .files(["/a"]), .files(["/b"])])
       == [.text("a\nb"), .image("1"), .image("2"), .files(["/a", "/b"])], "文章とファイルはまとめ、画像は分ける")
 
+// 画像内の文字
+func drawn(_ text: String, size: CGFloat) -> Data {
+    let string = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: size), .foregroundColor: NSColor.black])
+    let bounds = NSSize(width: string.size().width + 40, height: string.size().height + 40)
+    let image = NSImage(size: bounds, flipped: false) { rect in
+        NSColor.white.setFill()
+        rect.fill()
+        string.draw(at: NSPoint(x: 20, y: 20))
+        return true
+    }
+    return NSBitmapImageRep(data: image.tiffRepresentation!)!.representation(using: .png, properties: [:])!
+}
+
+let reading = try store("reading", limit: 1)
+try reading.addImage(png: drawn("ご請求書\n請求番号 48213\nOmarchy Clipboard", size: 24))
+let unread = reading.unreadImages
+check(unread.count == 1 && reading.text(ofImage: unread[0]) == nil, "読んでいない画像が分かる")
+let readText = try TextReader.read(reading.image(unread[0])!)
+try reading.setText(readText, ofImage: unread[0])
+let written = reading.entries[0].content
+check(["請求書", "48213", "clipboard", "請求番号48213"].allSatisfy { Search.matches(written, imageText: readText, query: $0) }, "写った日本語、番号、英語で探せる")
+check(!Search.matches(written, imageText: readText, query: "領収書"), "写っていない文字では見つからない")
+let reopened = try store("reading", limit: 1)
+check(reopened.unreadImages.isEmpty && reopened.text(ofImage: unread[0]) == readText, "読み取った文字を保存する")
+check(!rawFiles("reading").contains { !Vault.isSealed($0) }, "読み取った文字も暗号化する")
+try reopened.add(.text("押し出す"))
+check(try store("reading").text(ofImage: unread[0]) == nil, "画像と一緒に、読み取った文字も消す")
+
 // LocalSend
 let around = LocalSend.neighbors(of: ["192.168.1.10", "8.8.8.8"])
 check(around.count == 253 && around.first == "192.168.1.1" && !around.contains("192.168.1.10"), "自分の周りの 253 台を調べる")

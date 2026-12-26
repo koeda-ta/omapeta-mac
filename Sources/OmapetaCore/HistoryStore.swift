@@ -5,6 +5,7 @@ public final class HistoryStore {
     public private(set) var entries: [Entry] = []
     public private(set) var pins: [Entry] = []
     public private(set) var snippets: [Snippet] = []
+    private var imageTexts: [String: ImageText] = [:]
 
     private let directory: URL
     private let vault: Vault
@@ -13,6 +14,7 @@ public final class HistoryStore {
     private var historyFile: URL { directory.appendingPathComponent("history.json") }
     private var pinsFile: URL { directory.appendingPathComponent("pins.json") }
     private var snippetsFile: URL { directory.appendingPathComponent("snippets.json") }
+    private var imageTextsFile: URL { directory.appendingPathComponent("image-texts.json") }
     private var listFiles: [URL] { [historyFile, pinsFile, snippetsFile] }
     private var imageDirectory: URL { directory.appendingPathComponent("images") }
 
@@ -27,6 +29,8 @@ public final class HistoryStore {
         entries = try load(historyFile)
         pins = try load(pinsFile)
         snippets = try load(snippetsFile)
+        let texts: [ImageText] = try load(imageTextsFile)
+        imageTexts = Dictionary(texts.map { ($0.image, $0) }) { first, _ in first }
         try encryptPlainFiles()
     }
 
@@ -81,6 +85,27 @@ public final class HistoryStore {
     public func image(_ name: String) -> Data? {
         guard let data = try? Data(contentsOf: imageURL(name)) else { return nil }
         return Vault.isSealed(data) ? try? vault.open(data, name: name) : data
+    }
+
+    /// 画像から読み取った文字。まだ読んでいなければ nil。
+    public func text(ofImage name: String) -> String? {
+        imageTexts[name]?.text
+    }
+
+    /// 文字をまだ読んでいない画像。
+    public var unreadImages: [String] {
+        usedImages().filter { imageTexts[$0]?.method != TextReader.method }.sorted()
+    }
+
+    public func setText(_ text: String, ofImage name: String) throws {
+        // 読んでいる間に履歴から消えた画像の文字は残さない。
+        guard usedImages().contains(name) else { return }
+        imageTexts[name] = ImageText(image: name, text: text, method: TextReader.method)
+        try saveImageTexts()
+    }
+
+    private func saveImageTexts() throws {
+        try save(imageTexts.values.sorted { $0.image < $1.image }, to: imageTextsFile)
     }
 
     private func storeImage(_ png: Data) throws -> String {
@@ -172,13 +197,17 @@ public final class HistoryStore {
         }
     }
 
-    /// 変更の結果、どこからも使われなくなった画像を消す。
+    /// 変更の結果、どこからも使われなくなった画像と、その文字を消す。
     private func removingUnusedImages(_ change: () throws -> Void) throws {
         let before = usedImages()
         try change()
-        for name in before.subtracting(usedImages()) {
+        let unused = before.subtracting(usedImages())
+        for name in unused {
             try? FileManager.default.removeItem(at: imageURL(name))
         }
+
+        let read = unused.filter { imageTexts.removeValue(forKey: $0) != nil }
+        if !read.isEmpty { try saveImageTexts() }
     }
 
     private func usedImages() -> Set<String> {

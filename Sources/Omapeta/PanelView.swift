@@ -156,12 +156,18 @@ private struct RowView: View {
 
         switch row.content {
         case .text(let text):
-            return text.prefix(200).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return oneLine(text)
+        case .image where !row.imageText.isEmpty:
+            return oneLine(row.imageText)
         case .image:
             return "画像　" + (row.copiedAt?.formatted(date: .abbreviated, time: .shortened) ?? "")
         case .files(let paths):
             return paths.count == 1 ? URL(fileURLWithPath: paths[0]).lastPathComponent : "\(paths.count) 個のファイル"
         }
+    }
+
+    private func oneLine(_ text: String) -> String {
+        text.prefix(200).split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 }
 
