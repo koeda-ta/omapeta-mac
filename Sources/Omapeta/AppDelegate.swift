@@ -1,0 +1,74 @@
+import AppKit
+import OmapetaCore
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var statusItem: NSStatusItem?
+    private var recorder: Recorder?
+    private var panel: PanelController?
+    private var hotKey: HotKey?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        do {
+            let store = try HistoryStore(directory: dataDirectory())
+            let model = PanelModel(store: store)
+            panel = PanelController(model: model)
+            recorder = Recorder(store: store) { model.reload() }
+        } catch {
+            NSAlert(error: error).runModal()
+            NSApp.terminate(nil)
+            return
+        }
+
+        NSApp.mainMenu = editMenu()
+        statusItem = makeStatusItem()
+        hotKey = HotKey { [weak self] in self?.panel?.toggle() }
+        if hotKey == nil { warnHotKeyUnavailable() }
+        // データの場所を変えて試すときは、許可を求めない。
+        if ProcessInfo.processInfo.environment["OMAPETA_DIR"] == nil { Paster.requestPermission() }
+    }
+
+    private func dataDirectory() -> URL {
+        if let path = ProcessInfo.processInfo.environment["OMAPETA_DIR"] {
+            return URL(fileURLWithPath: path)
+        }
+        return URL.applicationSupportDirectory.appendingPathComponent("omapeta")
+    }
+
+    private func makeStatusItem() -> NSStatusItem {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.button?.image = NSImage(systemSymbolName: "list.clipboard", accessibilityDescription: "Omapeta")
+
+        let menu = NSMenu()
+        menu.addItem(withTitle: "開く（⌃⌥V）", action: #selector(openPanel), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Omapeta を終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        item.menu = menu
+        return item
+    }
+
+    /// メニューバーに出ないアプリでも、検索欄で ⌘C や ⌘V を使えるようにする。
+    private func editMenu() -> NSMenu {
+        let edit = NSMenu(title: "編集")
+        edit.addItem(withTitle: "カット", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "コピー", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "ペースト", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "すべてを選択", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+
+        let item = NSMenuItem()
+        item.submenu = edit
+        let menu = NSMenu()
+        menu.addItem(item)
+        return menu
+    }
+
+    private func warnHotKeyUnavailable() {
+        let alert = NSAlert()
+        alert.messageText = "⌃⌥V を登録できませんでした"
+        alert.informativeText = "ほかのアプリが使っている可能性があります。メニューバーのアイコンからは開けます。"
+        alert.runModal()
+    }
+
+    @objc private func openPanel() {
+        panel?.show()
+    }
+}
