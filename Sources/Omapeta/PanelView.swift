@@ -7,36 +7,57 @@ struct PanelView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SearchField(model: model)
-                .frame(height: 26)
-                .padding(14)
+            header.padding(14)
             Divider()
             HStack(spacing: 0) {
                 list.frame(width: 340)
                 Divider()
-                preview.frame(maxWidth: .infinity, maxHeight: .infinity)
+                side.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             Divider()
-            Text("↩ 貼り付け　⇧↩ コピー　⌘⌫ 削除　esc 閉じる")
+            Text(hint)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .padding(6)
         }
         .frame(width: 760, height: 480)
         .background(.regularMaterial)
-        .ignoresSafeArea()
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            SearchField(model: model, focus: model.searchFocus, query: model.query)
+                .frame(height: 26)
+            if !model.marks.isEmpty {
+                Text("\(model.marks.count) 件選択").foregroundStyle(.secondary)
+            }
+            tabButton("履歴 ⌘1", .history)
+            tabButton("定型文 ⌘2", .snippets)
+        }
+    }
+
+    private func tabButton(_ title: String, _ tab: PanelTab) -> some View {
+        Button(title) { model.show(tab) }
+            .buttonStyle(.plain)
+            .foregroundStyle(model.tab == tab ? Color.accentColor : Color.secondary)
+    }
+
+    private var hint: String {
+        switch model.pane {
+        case .snippet: "⌘↩ 保存　esc 戻る"
+        case .fill: "⌘↩ 貼り付け　esc 戻る"
+        case .preview where model.tab == .snippets: "↩ 貼り付け　⇥ 複数選択　⌘N 新規　⌘E 編集　esc 閉じる"
+        case .preview: "↩ 貼り付け　⇧↩ コピー　⇥ 複数選択　⌘P ピン留め　⌘S 定型文に登録　⌘⌫ 削除"
+        }
     }
 
     private var list: some View {
         ScrollViewReader { scroller in
             ScrollView {
                 LazyVStack(spacing: 2) {
-                    ForEach(Array(model.rows.enumerated()), id: \.element.id) { index, entry in
-                        RowView(entry: entry, model: model, isSelected: index == model.selection)
-                            .onTapGesture {
-                                model.selection = index
-                                model.send(paste: true)
-                            }
+                    ForEach(Array(model.rows.enumerated()), id: \.element.id) { index, row in
+                        RowView(row: row, model: model, isSelected: index == model.selection)
+                            .onTapGesture { click(index) }
                     }
                 }
                 .padding(6)
@@ -47,27 +68,64 @@ struct PanelView: View {
         }
     }
 
-    @ViewBuilder
-    private var preview: some View {
-        if let entry = model.selected {
-            PreviewView(entry: entry, model: model).padding(14)
+    private func click(_ index: Int) {
+        if model.pane != .preview { model.closePane() }
+        model.select(index)
+
+        if NSEvent.modifierFlags.contains(.command) {
+            model.toggleMark()
         } else {
-            Text(model.query.isEmpty ? "コピーすると、ここに残ります" : "見つかりません")
-                .foregroundStyle(.secondary)
+            model.send(paste: true)
         }
+    }
+
+    @ViewBuilder
+    private var side: some View {
+        switch model.pane {
+        case .snippet(let snippet, let isNew):
+            SnippetEditor(snippet: snippet, isNew: isNew, model: model).id(snippet.id)
+        case .fill(let template):
+            FillForm(template: template, model: model).id(template)
+        case .preview:
+            if let row = model.selected {
+                PreviewView(content: row.content, model: model).padding(14)
+            } else {
+                Text(emptyMessage).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var emptyMessage: String {
+        if !model.query.isEmpty { return "見つかりません" }
+        return model.tab == .history ? "コピーすると、ここに残ります" : "⌘N で定型文を作れます"
     }
 }
 
 private struct RowView: View {
-    let entry: Entry
+    let row: Row
     let model: PanelModel
     let isSelected: Bool
 
     var body: some View {
         HStack(spacing: 8) {
             icon.frame(width: 36, height: 28)
-            Text(title).lineLimit(1)
+            VStack(alignment: .leading, spacing: 0) {
+                if let folder = row.snippet?.folder, !folder.isEmpty {
+                    Text(folder).font(.caption).opacity(0.65)
+                }
+                Text(title).lineLimit(1)
+            }
             Spacer(minLength: 0)
+            if let number = model.markNumber(row) {
+                Text("\(number)")
+                    .font(.caption.bold())
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.white)
+                    .frame(minWidth: 20, minHeight: 20)
+                    .background(isSelected ? Color.white : Color.accentColor, in: Capsule())
+            }
+            if row.isPinned {
+                Image(systemName: "pin.fill").font(.caption)
+            }
         }
         .padding(.horizontal, 8)
         .frame(height: 40)
@@ -78,7 +136,7 @@ private struct RowView: View {
 
     @ViewBuilder
     private var icon: some View {
-        switch entry.content {
+        switch row.content {
         case .text: Image(systemName: "text.alignleft")
         case .files: Image(systemName: "doc")
         case .image(let name): Thumbnail(url: model.imageURL(name))
@@ -86,23 +144,25 @@ private struct RowView: View {
     }
 
     private var title: String {
-        switch entry.content {
+        if let name = row.snippet?.name, !name.isEmpty { return name }
+
+        switch row.content {
         case .text(let text):
-            text.prefix(200).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return text.prefix(200).split(whereSeparator: \.isWhitespace).joined(separator: " ")
         case .image:
-            "画像　" + entry.copiedAt.formatted(date: .abbreviated, time: .shortened)
+            return "画像　" + (row.copiedAt?.formatted(date: .abbreviated, time: .shortened) ?? "")
         case .files(let paths):
-            paths.count == 1 ? URL(fileURLWithPath: paths[0]).lastPathComponent : "\(paths.count) 個のファイル"
+            return paths.count == 1 ? URL(fileURLWithPath: paths[0]).lastPathComponent : "\(paths.count) 個のファイル"
         }
     }
 }
 
-private struct PreviewView: View {
-    let entry: Entry
+struct PreviewView: View {
+    let content: Entry.Content
     let model: PanelModel
 
     var body: some View {
-        switch entry.content {
+        switch content {
         case .text(let text):
             scrollingText(String(text.prefix(Search.textLimit)))
         case .files(let paths):

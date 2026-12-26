@@ -1,10 +1,42 @@
 import AppKit
+import Carbon.HIToolbox
 import OmapetaCore
 import SwiftUI
 
 /// 前面のアプリを切り替えずに、キー入力だけを受け取るパネル。
 private final class KeyPanel: NSPanel {
+    var model: PanelModel?
+
     override var canBecomeKey: Bool { true }
+
+    /// ⌘ と組み合わせるキー。
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard let model, model.pane == .preview, modifiers == .command else {
+            return super.performKeyEquivalent(with: event)
+        }
+
+        switch event.charactersIgnoringModifiers?.lowercased() {
+        case "1": model.show(.history)
+        case "2": model.show(.snippets)
+        case "p": model.togglePin()
+        case "s": model.registerSelected()
+        case "n": model.newSnippet()
+        case "e": model.editSnippet()
+        default: return super.performKeyEquivalent(with: event)
+        }
+        return true
+    }
+
+    /// 編集中の Esc は、パネルではなく右側の画面を閉じる。変換中の Esc は入力方式に渡す。
+    override func sendEvent(_ event: NSEvent) {
+        let isComposing = (firstResponder as? NSTextView)?.hasMarkedText() ?? false
+        if event.type == .keyDown, event.keyCode == kVK_Escape, !isComposing, let model, model.pane != .preview {
+            model.closePane()
+            return
+        }
+        super.sendEvent(event)
+    }
 }
 
 final class PanelController: NSObject, NSWindowDelegate {
@@ -18,6 +50,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         self.model = model
         super.init()
 
+        panel.model = model
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
         panel.level = .floating
@@ -29,18 +62,27 @@ final class PanelController: NSObject, NSWindowDelegate {
             panel.standardWindowButton(button)?.isHidden = true
         }
 
-        model.onSend = { [weak self] entry, paste in self?.send(entry, paste: paste) }
+        model.onSend = { [weak self] contents, paste in self?.send(contents, paste: paste) }
         model.onClose = { [weak self] in self?.hide() }
     }
 
     func toggle() {
-        if panel.isVisible { hide() } else { show() }
+        if panel.isVisible && !isEditing { hide() } else { show() }
     }
 
     func show() {
+        // 編集中の内容を、開くキーで消してしまわない。
+        if panel.isVisible && isEditing {
+            panel.makeKeyAndOrderFront(nil)
+            return
+        }
         model.reset()
         // 閉じている間は画面の中身を持たず、開くたびに作り直す。
-        panel.contentView = NSHostingView(rootView: PanelView(model: model))
+        let content = NSHostingView(rootView: PanelView(model: model))
+        // 隠したタイトルバーの分を空けると、下に帯ができる。
+        content.safeAreaRegions = []
+        panel.contentView = content
+        panel.setContentSize(NSSize(width: 760, height: 480))
         centerOnPointerScreen()
         panel.makeKeyAndOrderFront(nil)
     }
@@ -51,7 +93,12 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        hide()
+        // 編集中の内容は、ほかのアプリを見に行っても消さない。
+        if !isEditing { hide() }
+    }
+
+    private var isEditing: Bool {
+        if case .snippet = model.pane { true } else { false }
     }
 
     private func centerOnPointerScreen() {
@@ -60,19 +107,34 @@ final class PanelController: NSObject, NSWindowDelegate {
         panel.setFrameOrigin(NSPoint(x: area.midX - panel.frame.width / 2, y: area.midY - panel.frame.height / 2))
     }
 
-    private func send(_ entry: Entry, paste: Bool) {
-        guard model.copy(entry, to: .general) else {
-            NSSound.beep()
-            return
-        }
+    private func send(_ contents: [Entry.Content], paste: Bool) {
+        let groups = PasteGroups.make(contents)
         hide()
-        guard paste else { return }
 
-        guard Paster.isAllowed else {
-            Paster.requestPermission()
+        guard paste, Paster.isAllowed else {
+            // クリップボードは 1 つしか持てないので、混在するときは最後のまとまりが残る。
+            if let last = groups.last { copy(last) }
+            if paste { Paster.requestPermission() }
             return
         }
-        // キー入力が前のアプリに戻るのを待つ。
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { Paster.pressCommandV() }
+        pasteInTurn(groups[...], delay: 0.1)
+    }
+
+    /// 前のアプリがキー入力を受け取り、前の貼り付けを読み終えるのを待ちながら順に貼る。
+    private func pasteInTurn(_ groups: ArraySlice<Entry.Content>, delay: TimeInterval) {
+        guard let next = groups.first else { return }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, copy(next) else { return }
+            Paster.pressCommandV()
+            pasteInTurn(groups.dropFirst(), delay: 0.4)
+        }
+    }
+
+    @discardableResult
+    private func copy(_ content: Entry.Content) -> Bool {
+        let copied = Clipboard.write(content, imageURL: model.imageURL, to: .general)
+        if !copied { NSSound.beep() }
+        return copied
     }
 }

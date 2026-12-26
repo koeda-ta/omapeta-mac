@@ -49,6 +49,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// メニューバーに出ないアプリでも、検索欄で ⌘C や ⌘V を使えるようにする。
     private func editMenu() -> NSMenu {
         let edit = NSMenu(title: "編集")
+        edit.addItem(withTitle: "取り消す", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "やり直す", action: Selector(("redo:")), keyEquivalent: "Z")
         edit.addItem(withTitle: "カット", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         edit.addItem(withTitle: "コピー", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "ペースト", action: #selector(NSText.paste(_:)), keyEquivalent: "v")

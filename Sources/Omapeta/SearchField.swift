@@ -5,6 +5,9 @@ import SwiftUI
 /// 日本語入力の変換中のキーは入力方式が使うので、ここには届かない。
 struct SearchField: NSViewRepresentable {
     let model: PanelModel
+    /// 値が変わると、検索欄を空にしてキー入力を戻す。
+    let focus: Int
+    let query: String
 
     func makeCoordinator() -> Coordinator {
         Coordinator(model: model)
@@ -23,7 +26,15 @@ struct SearchField: NSViewRepresentable {
         return field
     }
 
-    func updateNSView(_ field: NSTextField, context: Context) {}
+    func updateNSView(_ field: NSTextField, context: Context) {
+        if field.stringValue != query {
+            field.stringValue = query
+        }
+        if context.coordinator.focus != focus {
+            context.coordinator.focus = focus
+            DispatchQueue.main.async { field.window?.makeFirstResponder(field) }
+        }
+    }
 
     private final class FocusingTextField: NSTextField {
         override func viewDidMoveToWindow() {
@@ -37,6 +48,7 @@ struct SearchField: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
         private let model: PanelModel
+        var focus = 0
 
         init(model: PanelModel) {
             self.model = model
@@ -54,6 +66,16 @@ struct SearchField: NSViewRepresentable {
                 model.step(-1)
             case #selector(NSResponder.moveDown(_:)):
                 model.step(1)
+            case #selector(NSResponder.moveUpAndModifySelection(_:)):
+                model.extendSelection(-1)
+            case #selector(NSResponder.moveDownAndModifySelection(_:)):
+                model.extendSelection(1)
+            case #selector(NSResponder.insertTab(_:)):
+                model.toggleMark()
+                model.step(1)
+            case #selector(NSResponder.insertBacktab(_:)):
+                model.toggleMark()
+                model.step(-1)
             case #selector(NSResponder.insertNewline(_:)):
                 let shift = NSApp.currentEvent?.modifierFlags.contains(.shift) ?? false
                 model.send(paste: !shift)
@@ -71,7 +93,9 @@ struct SearchField: NSViewRepresentable {
         }
 
         private func cancel(_ textView: NSTextView) {
-            if textView.string.isEmpty {
+            if !model.marks.isEmpty {
+                model.clearMarks()
+            } else if textView.string.isEmpty {
                 model.onClose()
             } else {
                 textView.string = ""

@@ -47,10 +47,37 @@ let kept = try FileManager.default.contentsOfDirectory(atPath: root.appendingPat
 check(kept.contains { $0.hasPrefix("history.broken-") }, "壊れた履歴はよけて残す")
 
 // 検索
-let entries = [Entry(content: .text("Hello ＡＢＣ 世界")), Entry(content: .files(["/tmp/請求書.pdf"])), Entry(content: .image("x.png"))]
-check(Search.filter(entries, query: "").count == 3, "空の検索はすべて")
-check(Search.filter(entries, query: "abc hello") == [entries[0]], "全角半角と大小を無視し、すべての語で絞る")
-check(Search.filter(entries, query: "請求") == [entries[1]], "ファイル名でも探せる")
+let contents: [Entry.Content] = [.text("Hello ＡＢＣ 世界"), .files(["/tmp/請求書.pdf"]), .image("x.png")]
+func found(_ query: String) -> [Entry.Content] { contents.filter { Search.matches($0, query: query) } }
+check(found("").count == 3, "空の検索はすべて")
+check(found("abc hello") == [contents[0]], "全角半角と大小を無視し、すべての語で絞る")
+check(found("請求") == [contents[1]], "ファイル名でも探せる")
+check(Search.matches(.text("本文"), label: "仕事\n挨拶", query: "挨拶"), "定型文は名前でも探せる")
+
+// ピン留めと定型文
+let pinned = try store("pins", limit: 1)
+try pinned.addImage(png: Data([1]))
+let picture = pinned.entries[0]
+guard case .image(let pictureName) = picture.content else { fatalError("画像がない") }
+func pictureExists() -> Bool { FileManager.default.fileExists(atPath: pinned.imageURL(pictureName).path) }
+try pinned.togglePin(picture)
+try pinned.add(.text("新しい"))
+check(pinned.pins == [picture] && pictureExists(), "ピン留めは履歴から押し出されても残る")
+check(try store("pins").pins == [picture], "ピン留めを読み直せる")
+var snippet = Snippet(folder: "仕事", name: "印", content: picture.content)
+try pinned.save(snippet)
+try pinned.togglePin(picture)
+check(pinned.pins.isEmpty && pictureExists(), "定型文が使う画像は残す")
+snippet.name = "社印"
+try pinned.save(snippet)
+check(try store("pins").snippets == [snippet], "定型文は同じ id を置き換えて保存する")
+try pinned.delete(snippet)
+check(!pictureExists(), "どこからも使わない画像は消す")
+
+check(Placeholders.names(in: "{{宛名}} 様 {{ 日付 }} {{宛名}}") == ["宛名", "日付"], "入力する所を順に重複なく拾う")
+check(Placeholders.fill("{{宛名}} 様 {{日付}}", with: ["宛名": "山田"]) == "山田 様 {{日付}}", "入力した所だけ置き換える")
+check(PasteGroups.make([.text("a"), .text("b"), .image("1"), .image("2"), .files(["/a"]), .files(["/b"])])
+      == [.text("a\nb"), .image("1"), .image("2"), .files(["/a", "/b"])], "文章とファイルはまとめ、画像は分ける")
 
 // 除外
 let now = Date()
