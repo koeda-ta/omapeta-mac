@@ -104,3 +104,7 @@ Ctrl+Option を押したまま V を続けて押すと次の項目へ進み、�
 ```
 swift run OmapetaTests
 ```
+
+## ライセンス
+
+MIT
