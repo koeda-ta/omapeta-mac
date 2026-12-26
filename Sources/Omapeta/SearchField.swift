@@ -73,6 +73,11 @@ struct SearchField: NSViewRepresentable {
                 model.extendSelection(-1)
             case #selector(NSResponder.moveDownAndModifySelection(_:)):
                 model.extendSelection(1)
+            // 検索欄が空の間は、← → で定型文のフォルダを切り替える。
+            case #selector(NSResponder.moveRight(_:)) where textView.string.isEmpty && model.tab == .snippets:
+                model.stepFolder(1)
+            case #selector(NSResponder.moveLeft(_:)) where textView.string.isEmpty && model.tab == .snippets:
+                model.stepFolder(-1)
             case #selector(NSResponder.insertTab(_:)):
                 model.toggleMark()
                 model.step(1)
@@ -112,7 +117,7 @@ struct SearchField: NSViewRepresentable {
             } else if textView.string.isEmpty && model.isFilterOpen {
                 model.closeFilter()
             } else if textView.string.isEmpty {
-                model.onClose()
+                if model.shownFolder != nil { model.showFolder(nil) } else { model.onClose() }
             } else {
                 textView.string = ""
                 model.query = ""

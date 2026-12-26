@@ -123,10 +123,7 @@ public final class HistoryStore {
     /// 同じ id があれば置き換える。
     public func save(_ snippet: Snippet) throws {
         try keep(snippet.content)
-        var updated = snippets.filter { $0.id != snippet.id }
-        updated.append(snippet)
-        updated.sort { ($0.folder, $0.name) < ($1.folder, $1.name) }
-        try replaceSnippets(with: updated)
+        try replaceSnippets(with: snippets.filter { $0.id != snippet.id } + [snippet])
     }
 
     public func delete(_ snippet: Snippet) throws {
@@ -250,9 +247,10 @@ public final class HistoryStore {
     }
 
     private func replaceSnippets(with updated: [Snippet]) throws {
+        let sorted = updated.sorted { ($0.folder, $0.name) < ($1.folder, $1.name) }
         try removingUnusedImages {
-            try save(updated, to: snippetsFile)
-            snippets = updated
+            try save(sorted, to: snippetsFile)
+            snippets = sorted
         }
     }
 

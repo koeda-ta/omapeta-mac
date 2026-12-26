@@ -4,10 +4,15 @@ import SwiftUI
 
 struct SettingsView: View {
     @Bindable var model: PanelModel
+    @State private var opensAtLogin = LoginItem.isEnabled
+    @State private var loginMessage = ""
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                option(L("Mac の起動時に開く", "Open at login"),
+                       loginMessage.isEmpty ? L("ログインすると自動で動き、コピーを記録します。", "Starts when you log in and records what you copy.") : loginMessage,
+                       Binding(get: { opensAtLogin }, set: setOpensAtLogin))
                 option(L("2 回コピーで編集を開く", "Copy twice to edit"),
                        L("同じ内容を続けて 2 回コピーすると、編集画面が開きます。", "Copying the same thing twice in a row opens the editor."),
                        $model.settings.editsOnDoubleCopy)
@@ -22,6 +27,11 @@ struct SettingsView: View {
         }
         // 検索欄にキー入力を残すと、Return で貼り付けになる。
         .background(KeyCatcher { _ in })
+    }
+
+    private func setOpensAtLogin(_ on: Bool) {
+        loginMessage = LoginItem.set(on) ?? ""
+        opensAtLogin = LoginItem.isEnabled
     }
 
     private func option(_ title: String, _ note: String, _ isOn: Binding<Bool>) -> some View {

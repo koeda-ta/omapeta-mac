@@ -10,7 +10,7 @@ struct RowView: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            icon.frame(width: 36, height: model.isExpanded ? 72 : 28)
+            icon.frame(width: 36, height: model.isExpanded ? 72 : isCompact ? 22 : 28)
             VStack(alignment: .leading, spacing: 0) {
                 if !caption.isEmpty {
                     Text(caption).font(.caption).lineLimit(1).opacity(0.65)
@@ -30,10 +30,13 @@ struct RowView: View {
             }
         }
         .padding(.horizontal, 8)
-        .frame(height: model.isExpanded ? 96 : 40)
+        .frame(height: model.isExpanded ? 96 : isCompact ? 30 : 40)
         .foregroundStyle(isSelected ? Color.white : Color.primary)
         .background(isSelected ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 6))
     }
+
+    /// 名前だけで選ぶ定型文は、たくさん見えるように詰める。
+    private var isCompact: Bool { row.snippet != nil }
 
     @ViewBuilder
     private var icon: some View {
@@ -52,7 +55,7 @@ struct RowView: View {
     }
 
     private var caption: String {
-        row.snippet?.folder ?? model.pageInfo(row)?.title ?? ""
+        row.snippet == nil ? model.pageInfo(row)?.title ?? "" : ""
     }
 
     private var title: String {

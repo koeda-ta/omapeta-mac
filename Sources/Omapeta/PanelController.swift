@@ -82,7 +82,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var offset = NSPoint.zero
     private var isPlacing = false
     private var isDragging = false
-    /// 開いたときのショートカットの ⌃⌥ が、まだ離されていない間だけ動く。
+    /// 開いたときのショートカットの ⇧⌘ や ⌃⌥ が、まだ離されていない間だけ動く。
     private var holdTimer: Timer?
     private var hasCycled = false
 
@@ -117,16 +117,21 @@ final class PanelController: NSObject, NSWindowDelegate {
         }
     }
 
-    /// ⌃⌥V が押されるたびに呼ばれる。⌃⌥ を押したまま V を続けると選び、離すと貼る。
-    func hotKeyPressed() {
+    /// 履歴（⇧⌘V、⌃⌥V）か定型文（⇧⌘B、⌃⌥S）のショートカットが押されるたびに呼ばれる。
+    /// ⇧⌘ や ⌃⌥ を押したまま同じキーを続けると選び、離すと貼る。
+    func hotKeyPressed(_ tab: PanelTab) {
         if !panel.isVisible {
             show()
+            model.show(tab)
             startHolding()
+        } else if isEditing {
+            show()
+        } else if model.tab != tab {
+            hasCycled = false
+            model.show(tab)
         } else if holdTimer != nil {
             hasCycled = true
             model.step(1)
-        } else if isEditing {
-            show()
         } else {
             hide()
         }
@@ -140,8 +145,8 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     private func checkHold() {
-        // 両方離れてから貼る。押されたままだと、⌘V が別のショートカットになる。
-        guard NSEvent.modifierFlags.isDisjoint(with: [.control, .option]) else { return }
+        // すべて離れてから貼る。押されたままだと、⌘V が別のショートカットになる。
+        guard NSEvent.modifierFlags.isDisjoint(with: [.control, .option, .command, .shift]) else { return }
         stopHolding()
         if hasCycled { model.send(paste: true) }
     }
@@ -170,6 +175,15 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     func manageSnippets() {
         show { $0.manageSnippets() }
+    }
+
+    /// メニューから選んだ定型文を、前面のアプリに貼る。
+    func paste(_ snippet: Snippet) {
+        if model.needsInput(snippet) {
+            show { $0.fill(snippet) }
+        } else {
+            send([snippet.content], paste: true)
+        }
     }
 
     /// 定型文ではなく、色や最新の履歴をすぐ編集する状態で開く。

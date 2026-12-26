@@ -18,6 +18,9 @@ struct PanelView: View {
             if model.isFilterOpen {
                 FilterBar(model: model).padding(.horizontal, 14).padding(.bottom, 8)
             }
+            if model.tab == .snippets && !model.snippetFolders.isEmpty {
+                FolderBar(model: model).padding(.horizontal, 14).padding(.bottom, 8)
+            }
             Divider()
             HStack(spacing: 0) {
                 list.frame(width: model.isExpanded ? 500 : 340)
@@ -115,7 +118,7 @@ struct PanelView: View {
         case .snippets where model.isManaging:
             return L("↩ 編集　⌘N 新規　esc 閉じる", "↩ Edit   ⌘N New   esc Close")
         case .snippets:
-            return L("↩ 貼り付け　⇥ 複数選択　⌘N 新規　⌘E 編集　⌘↩ LocalSend", "↩ Paste   ⇥ Select   ⌘N New   ⌘E Edit   ⌘↩ LocalSend")
+            return L("↩ 貼り付け　←→ フォルダ　⇥ 複数選択　⌘N 新規　⌘E 編集　⌘↩ LocalSend", "↩ Paste   ←→ Folder   ⇥ Select   ⌘N New   ⌘E Edit   ⌘↩ LocalSend")
         case .files:
             return L("↩ 貼り付け　⇥ 複数選択　⌘E 画像を編集　⌘↩ LocalSend", "↩ Paste   ⇥ Select   ⌘E Edit image   ⌘↩ LocalSend")
         }
@@ -123,13 +126,31 @@ struct PanelView: View {
 
     // MARK: 一覧
 
+    /// フォルダの最初の定型文の上に出す見出し。
+    private func folderTitle(at index: Int) -> String? {
+        let rows = model.rows
+        guard !model.snippetFolders.isEmpty, model.shownFolder == nil || !model.query.isEmpty,
+              let folder = rows[index].snippet?.folder else { return nil }
+        if index > 0, rows[index - 1].snippet?.folder == folder { return nil }
+        return folder.isEmpty ? L("フォルダなし", "No folder") : folder
+    }
+
     private var list: some View {
         ScrollViewReader { scroller in
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(Array(model.rows.enumerated()), id: \.element.id) { index, row in
-                        RowView(row: row, model: model, isSelected: index == model.selection)
-                            .overlay(RowMouseArea(row: row, model: model) { click(index, withCommand: $0) })
+                        VStack(alignment: .leading, spacing: 2) {
+                            if let title = folderTitle(at: index) {
+                                Label(title, systemImage: "folder")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.top, index == 0 ? 2 : 10)
+                            }
+                            RowView(row: row, model: model, isSelected: index == model.selection)
+                                .overlay(RowMouseArea(row: row, model: model) { click(index, withCommand: $0) })
+                        }
                     }
                 }
                 .padding(6)
@@ -210,6 +231,38 @@ struct PanelView: View {
         case .snippets: return L("⌘N で定型文を作れます", "Press ⌘N to write a snippet")
         case .files: return L("ファイルがありません。設定でフォルダを登録できます", "No files. Add folders in settings")
         }
+    }
+}
+
+/// 定型文のフォルダの切り替え。
+private struct FolderBar: View {
+    let model: PanelModel
+
+    var body: some View {
+        ScrollViewReader { scroller in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    button(L("すべて", "All"), nil)
+                    ForEach(model.snippetFolders, id: \.name) { button($0.name, $0.name) }
+                }
+            }
+            .onChange(of: model.shownFolder) { scroller.scrollTo(model.shownFolder) }
+        }
+    }
+
+    private func button(_ title: String, _ folder: String?) -> some View {
+        // 検索中は全部のフォルダから探すので、「すべて」を選んだ形にする。
+        let isShown = model.query.isEmpty ? model.shownFolder == folder : folder == nil
+        return Button { model.showFolder(folder) } label: {
+            Text(title)
+                .font(.callout)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 3)
+                .foregroundStyle(isShown ? Color.white : Color.primary)
+                .background(isShown ? Color.accentColor : Color.primary.opacity(0.1), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .id(folder)
     }
 }
 
