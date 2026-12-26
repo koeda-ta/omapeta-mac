@@ -11,6 +11,7 @@ enum Pane: Equatable {
     case preview
     case snippet(Snippet, isNew: Bool)
     case fill(String)
+    case send([Entry.Content])
 }
 
 /// 一覧の 1 行。
@@ -33,6 +34,9 @@ final class PanelModel {
     /// 検索欄にキー入力を戻すたびに増やす。
     private(set) var searchFocus = 0
     var selection = 0
+    /// nil は探している途中。
+    private(set) var devices: [LocalSend.Device]?
+    private(set) var deviceIndex = 0
     var query = "" {
         didSet {
             anchor = nil
@@ -46,6 +50,8 @@ final class PanelModel {
     @ObservationIgnored private var anchor: (index: Int, base: [Row])?
     @ObservationIgnored var onSend: ([Entry.Content], _ paste: Bool) -> Void = { _, _ in }
     @ObservationIgnored var onClose: () -> Void = {}
+    @ObservationIgnored var onDeliver: ([LocalSend.Payload], LocalSend.Device) -> Void = { _, _ in }
+    @ObservationIgnored private var search: Task<Void, Never>?
 
     init(store: HistoryStore) {
         self.store = store
@@ -146,8 +152,13 @@ final class PanelModel {
 
     // MARK: 操作
 
+    /// 選んだ順の行。選択がなければ、今の行。
+    private var chosen: [Row] {
+        marks.isEmpty ? [selected].compactMap { $0 } : marks
+    }
+
     func send(paste: Bool) {
-        let chosen = marks.isEmpty ? [selected].compactMap { $0 } : marks
+        let chosen = chosen
         guard !chosen.isEmpty else { return }
 
         if marks.isEmpty, let template = template(of: chosen[0]) {
@@ -165,6 +176,34 @@ final class PanelModel {
     private func template(of row: Row) -> String? {
         guard row.snippet != nil, case .text(let text) = row.content, !Placeholders.names(in: text).isEmpty else { return nil }
         return text
+    }
+
+    // MARK: LocalSend
+
+    /// 右側に送り先を出す。開くたびに端末を探し直す。
+    func openSend() {
+        guard !chosen.isEmpty else { return }
+        pane = .send(chosen.map(\.content))
+        searchFocus += 1
+        devices = nil
+        deviceIndex = 0
+
+        search?.cancel()
+        search = Task { @MainActor [weak self] in
+            let found = await LocalSend.discover(hosts: LocalSend.neighbors(of: LocalSend.ownAddresses()))
+            if !Task.isCancelled { self?.devices = found }
+        }
+    }
+
+    func stepDevice(_ delta: Int) {
+        guard let count = devices?.count, count > 0 else { return }
+        deviceIndex = (deviceIndex + delta + count) % count
+    }
+
+    func deliver(to index: Int? = nil) {
+        let index = index ?? deviceIndex
+        guard case .send(let contents) = pane, let devices, devices.indices.contains(index) else { return }
+        onDeliver(LocalSend.payloads(contents, imageURL: store.imageURL), devices[index])
     }
 
     func togglePin() {

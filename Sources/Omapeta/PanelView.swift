@@ -46,8 +46,9 @@ struct PanelView: View {
         switch model.pane {
         case .snippet: "⌘↩ 保存　esc 戻る"
         case .fill: "⌘↩ 貼り付け　esc 戻る"
-        case .preview where model.tab == .snippets: "↩ 貼り付け　⇥ 複数選択　⌘N 新規　⌘E 編集　esc 閉じる"
-        case .preview: "↩ 貼り付け　⇧↩ コピー　⇥ 複数選択　⌘P ピン留め　⌘S 定型文に登録　⌘⌫ 削除"
+        case .send: "↑↓ 端末を選ぶ　↩ 送る　esc 戻る"
+        case .preview where model.tab == .snippets: "↩ 貼り付け　⇥ 複数選択　⌘N 新規　⌘E 編集　⌘↩ LocalSend"
+        case .preview: "↩ 貼り付け　⇧↩ コピー　⇥ 複数選択　⌘P ピン留め　⌘S 定型文　⌘↩ LocalSend　⌘⌫ 削除"
         }
     }
 
@@ -86,9 +87,16 @@ struct PanelView: View {
             SnippetEditor(snippet: snippet, isNew: isNew, model: model).id(snippet.id)
         case .fill(let template):
             FillForm(template: template, model: model).id(template)
+        case .send(let contents):
+            DeviceList(contents: contents, model: model)
         case .preview:
             if let row = model.selected {
-                PreviewView(content: row.content, model: model).padding(14)
+                VStack(alignment: .trailing, spacing: 8) {
+                    PreviewView(content: row.content, model: model)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    Button("LocalSend で送る ⌘↩") { model.openSend() }
+                }
+                .padding(14)
             } else {
                 Text(emptyMessage).foregroundStyle(.secondary)
             }

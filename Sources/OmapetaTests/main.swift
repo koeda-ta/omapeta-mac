@@ -79,6 +79,14 @@ check(Placeholders.fill("{{宛名}} 様 {{日付}}", with: ["宛名": "山田"])
 check(PasteGroups.make([.text("a"), .text("b"), .image("1"), .image("2"), .files(["/a"]), .files(["/b"])])
       == [.text("a\nb"), .image("1"), .image("2"), .files(["/a", "/b"])], "文章とファイルはまとめ、画像は分ける")
 
+// LocalSend
+let around = LocalSend.neighbors(of: ["192.168.1.10", "8.8.8.8"])
+check(around.count == 253 && around.first == "192.168.1.1" && !around.contains("192.168.1.10"), "自分の周りの 253 台を調べる")
+check(LocalSend.payloads([.text("a"), .image("x.png"), .text("b"), .files(["/f"])], imageURL: { URL(fileURLWithPath: "/i/" + $0) })
+      == [.text("a\nb"), .file(URL(fileURLWithPath: "/i/x.png")), .file(URL(fileURLWithPath: "/f"))], "文章はまとめ、ファイルは 1 つずつ送る")
+
+check(ClientIdentity.shared.isUsable, "送る側の証明書を作れる")
+
 // 除外
 let now = Date()
 var exclusion = Exclusion()

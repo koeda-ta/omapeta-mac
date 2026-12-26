@@ -23,6 +23,7 @@ private final class KeyPanel: NSPanel {
         case "s": model.registerSelected()
         case "n": model.newSnippet()
         case "e": model.editSnippet()
+        case "\r": model.openSend()
         default: return super.performKeyEquivalent(with: event)
         }
         return true
@@ -64,6 +65,10 @@ final class PanelController: NSObject, NSWindowDelegate {
 
         model.onSend = { [weak self] contents, paste in self?.send(contents, paste: paste) }
         model.onClose = { [weak self] in self?.hide() }
+        model.onDeliver = { [weak self] payloads, device in
+            self?.hide()
+            Sender.send(payloads, to: device)
+        }
     }
 
     func toggle() {

@@ -61,6 +61,8 @@ struct SearchField: NSViewRepresentable {
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+            if case .send = model.pane { return chooseDevice(command) }
+
             switch command {
             case #selector(NSResponder.moveUp(_:)):
                 model.step(-1)
@@ -88,6 +90,17 @@ struct SearchField: NSViewRepresentable {
                 model.removeSelected()
             default:
                 return false
+            }
+            return true
+        }
+
+        /// 送り先を出している間は、キーで端末を選ぶ。
+        private func chooseDevice(_ command: Selector) -> Bool {
+            switch command {
+            case #selector(NSResponder.moveUp(_:)): model.stepDevice(-1)
+            case #selector(NSResponder.moveDown(_:)): model.stepDevice(1)
+            case #selector(NSResponder.insertNewline(_:)): model.deliver()
+            default: return false
             }
             return true
         }
