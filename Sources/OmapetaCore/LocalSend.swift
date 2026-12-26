@@ -20,11 +20,12 @@ public enum LocalSend {
     /// 送るもの 1 つ。
     public enum Payload: Equatable, Sendable {
         case text(String)
+        case image(Data)
         case file(URL)
     }
 
     public enum Failure: LocalizedError, Equatable {
-        case pinRequired, rejected, busy, unexpected(Int), notAFile(String)
+        case pinRequired, rejected, busy, unexpected(Int), notAFile(String), imageMissing
 
         public var errorDescription: String? {
             switch self {
@@ -33,23 +34,27 @@ public enum LocalSend {
             case .busy: "相手がほかの受信中です"
             case .unexpected(let status): "相手がエラーを返しました（\(status)）"
             case .notAFile(let name): "\(name) は送れません（ないか、フォルダです）"
+            case .imageMissing: "画像を読めませんでした"
             }
         }
     }
 
     /// 続いた文章は 1 つにまとめ、画像とファイルは 1 つずつ送る。
-    public static func payloads(_ contents: [Entry.Content], imageURL: (String) -> URL) -> [Payload] {
+    public static func payloads(_ contents: [Entry.Content], image: (String) -> Data?) throws -> [Payload] {
         var texts: [String] = []
-        var files: [URL] = []
+        var files: [Payload] = []
         for content in contents {
             switch content {
             case .text(let text): texts.append(text)
-            case .image(let name): files.append(imageURL(name))
-            case .files(let paths): files += paths.map { URL(fileURLWithPath: $0) }
+            case .image(let name):
+                guard let png = image(name) else { throw Failure.imageMissing }
+                files.append(.image(png))
+            case .files(let paths):
+                files += paths.map { .file(URL(fileURLWithPath: $0)) }
             }
         }
         let message = texts.isEmpty ? [] : [Payload.text(texts.joined(separator: "\n"))]
-        return message + files.map(Payload.file)
+        return message + files
     }
 
     // MARK: 探す
@@ -202,6 +207,7 @@ public enum LocalSend {
 
             let (_, result) = switch payload {
             case .text(let text): try await session.upload(for: upload, from: Data(text.utf8))
+            case .image(let png): try await session.upload(for: upload, from: png)
             case .file(let url): try await session.upload(for: upload, fromFile: url)
             }
             _ = try status(result)
@@ -212,6 +218,8 @@ public enum LocalSend {
         switch payload {
         case .text(let text):
             return .init(id: id, fileName: id + ".txt", size: text.utf8.count, fileType: "text/plain", preview: text)
+        case .image(let png):
+            return .init(id: id, fileName: "omapeta-\(id.prefix(8)).png", size: png.count, fileType: "image/png", preview: nil)
         case .file(let url):
             let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .contentTypeKey])
             guard values?.isRegularFile == true, let size = values?.fileSize else {

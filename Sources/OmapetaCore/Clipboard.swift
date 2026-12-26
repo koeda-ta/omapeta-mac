@@ -31,13 +31,13 @@ public enum Clipboard {
         return text.map(Item.text)
     }
 
-    public static func write(_ content: Entry.Content, imageURL: (String) -> URL, to pasteboard: NSPasteboard) -> Bool {
+    public static func write(_ content: Entry.Content, image: (String) -> Data?, to pasteboard: NSPasteboard) -> Bool {
         switch content {
         case .text(let text):
             pasteboard.clearContents()
             return pasteboard.setString(text, forType: .string)
         case .image(let name):
-            guard let data = try? Data(contentsOf: imageURL(name)) else { return false }
+            guard let data = image(name) else { return false }
             pasteboard.clearContents()
             return pasteboard.setData(data, forType: .png)
         case .files(let paths):

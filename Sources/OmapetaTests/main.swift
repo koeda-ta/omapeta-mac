@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import OmapetaCore
 
 var failures = 0
@@ -11,8 +12,14 @@ func check(_ condition: Bool, _ name: String) {
 let root = FileManager.default.temporaryDirectory.appendingPathComponent("omapeta-tests-\(UUID().uuidString)")
 defer { try? FileManager.default.removeItem(at: root) }
 
+let vault = Vault(key: SymmetricKey(size: .bits256))
+
 func store(_ name: String, limit: Int = 500, imageBudget: Int = 1_000_000) throws -> HistoryStore {
-    try HistoryStore(directory: root.appendingPathComponent(name), limit: limit, imageBudget: imageBudget)
+    try HistoryStore(directory: root.appendingPathComponent(name), vault: vault, limit: limit, imageBudget: imageBudget)
+}
+
+func imageExists(_ store: String, _ name: String) -> Bool {
+    FileManager.default.fileExists(atPath: root.appendingPathComponent("\(store)/images/\(name)").path)
 }
 
 func texts(_ history: HistoryStore) -> [Entry.Content] {
@@ -31,13 +38,13 @@ check(mode == 0o600, "履歴は自分だけが読める")
 try history.remove(history.entries[0])
 check(texts(history) == [.text("c"), .text("a")], "1 件消す")
 
-let images = try store("images", imageBudget: 10)
+let images = try store("images", imageBudget: 60)
 try images.addImage(png: Data(repeating: 1, count: 8))
 let first = images.entries[0]
 try images.addImage(png: Data(repeating: 2, count: 8))
 check(images.entries.count == 1, "画像の合計が上限を超えたら古いものを落とす")
 if case .image(let name) = first.content {
-    check(!FileManager.default.fileExists(atPath: images.imageURL(name).path), "落とした画像はファイルも消す")
+    check(!imageExists("images", name), "落とした画像はファイルも消す")
 }
 
 _ = try store("broken")
@@ -45,6 +52,45 @@ try Data("{".utf8).write(to: root.appendingPathComponent("broken/history.json"))
 check(try store("broken").entries.isEmpty, "壊れた履歴でも起動する")
 let kept = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("broken").path)
 check(kept.contains { $0.hasPrefix("history.broken-") }, "壊れた履歴はよけて残す")
+
+// 暗号化
+let secret = try store("secret")
+try secret.add(.text("ひみつの文章"))
+try secret.addImage(png: Data("ひみつの画像".utf8))
+func rawFiles(_ name: String) -> [Data] {
+    let files = FileManager.default.enumerator(at: root.appendingPathComponent(name), includingPropertiesForKeys: nil)!
+    return files.compactMap { ($0 as? URL).flatMap { try? Data(contentsOf: $0) } }
+}
+func isPlain(_ name: String) -> Bool { rawFiles(name).contains { !Vault.isSealed($0) || $0.range(of: Data("ひみつ".utf8)) != nil } }
+check(rawFiles("secret").count == 2 && !isPlain("secret"), "文章も画像も平文で残らない")
+check(HistoryStore.hasSealedFiles(in: root.appendingPathComponent("secret")), "暗号化したファイルがあると分かる")
+let before = rawFiles("secret")
+do {
+    _ = try HistoryStore(directory: root.appendingPathComponent("secret"), vault: Vault(key: SymmetricKey(size: .bits256)))
+    check(false, "違う鍵では開かない")
+} catch {
+    check(Set(rawFiles("secret")) == Set(before), "違う鍵では開かず、ファイルにも触れない")
+}
+
+// 暗号化する前の版の保存形式
+let old = root.appendingPathComponent("old")
+try FileManager.default.createDirectory(at: old.appendingPathComponent("images"), withIntermediateDirectories: true)
+let oldPicture = Entry(content: .image("abc.png")), oldText = Entry(content: .text("ひみつの昔の文章"))
+let oldSnippet = Snippet(name: "ひみつの印", content: .image("abc.png"))
+try Data("ひみつの昔の画像".utf8).write(to: old.appendingPathComponent("images/abc.png"))
+try Data("ひみつの迷子".utf8).write(to: old.appendingPathComponent("images/lost.png"))
+try JSONEncoder().encode([oldText, oldPicture]).write(to: old.appendingPathComponent("history.json"))
+try JSONEncoder().encode([oldPicture]).write(to: old.appendingPathComponent("pins.json"))
+try JSONEncoder().encode([oldSnippet]).write(to: old.appendingPathComponent("snippets.json"))
+check(!HistoryStore.hasSealedFiles(in: old), "昔の形式は暗号化なしと分かる")
+for round in ["移行", "移行後の読み直し"] {
+    let moved = try store("old")
+    guard case .image(let name) = moved.pins[0].content else { fatalError("画像がない") }
+    check(moved.entries.count == 2 && moved.entries[0] == oldText && moved.entries[1].content == .image(name)
+          && moved.entries[1].copiedAt == oldPicture.copiedAt && moved.snippets[0].content == .image(name)
+          && moved.snippets[0].id == oldSnippet.id && moved.image(name) == Data("ひみつの昔の画像".utf8), "\(round): 中身が変わらない")
+    check(!isPlain("old") && rawFiles("old").count == 4, "\(round): 平文が残らない")
+}
 
 // 検索
 let contents: [Entry.Content] = [.text("Hello ＡＢＣ 世界"), .files(["/tmp/請求書.pdf"]), .image("x.png")]
@@ -59,7 +105,7 @@ let pinned = try store("pins", limit: 1)
 try pinned.addImage(png: Data([1]))
 let picture = pinned.entries[0]
 guard case .image(let pictureName) = picture.content else { fatalError("画像がない") }
-func pictureExists() -> Bool { FileManager.default.fileExists(atPath: pinned.imageURL(pictureName).path) }
+func pictureExists() -> Bool { imageExists("pins", pictureName) }
 try pinned.togglePin(picture)
 try pinned.add(.text("新しい"))
 check(pinned.pins == [picture] && pictureExists(), "ピン留めは履歴から押し出されても残る")
@@ -82,8 +128,8 @@ check(PasteGroups.make([.text("a"), .text("b"), .image("1"), .image("2"), .files
 // LocalSend
 let around = LocalSend.neighbors(of: ["192.168.1.10", "8.8.8.8"])
 check(around.count == 253 && around.first == "192.168.1.1" && !around.contains("192.168.1.10"), "自分の周りの 253 台を調べる")
-check(LocalSend.payloads([.text("a"), .image("x.png"), .text("b"), .files(["/f"])], imageURL: { URL(fileURLWithPath: "/i/" + $0) })
-      == [.text("a\nb"), .file(URL(fileURLWithPath: "/i/x.png")), .file(URL(fileURLWithPath: "/f"))], "文章はまとめ、ファイルは 1 つずつ送る")
+check(try LocalSend.payloads([.text("a"), .image("x.png"), .text("b"), .files(["/f"])], image: { Data($0.utf8) })
+      == [.text("a\nb"), .image(Data("x.png".utf8)), .file(URL(fileURLWithPath: "/f"))], "文章はまとめ、ファイルは 1 つずつ送る")
 
 check(ClientIdentity.shared.isUsable, "送る側の証明書を作れる")
 
@@ -102,10 +148,10 @@ check(!exclusion.rejects(types: [], sourceApp: nil, at: now.addingTimeInterval(2
 // クリップボード（ユーザーのものに触れないよう、専用の名前を使う）
 let pasteboard = NSPasteboard(name: NSPasteboard.Name("omapeta-tests-\(UUID().uuidString)"))
 defer { pasteboard.releaseGlobally() }
-let noImage: (String) -> URL = { root.appendingPathComponent($0) }
+let noImage: (String) -> Data? = { _ in nil }
 
 func roundTrip(_ content: Entry.Content) -> Clipboard.Item? {
-    _ = Clipboard.write(content, imageURL: noImage, to: pasteboard)
+    _ = Clipboard.write(content, image: noImage, to: pasteboard)
     return Clipboard.read(pasteboard)
 }
 

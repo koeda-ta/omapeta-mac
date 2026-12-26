@@ -62,8 +62,8 @@ final class PanelModel {
         rows.indices.contains(selection) ? rows[selection] : nil
     }
 
-    func imageURL(_ name: String) -> URL {
-        store.imageURL(name)
+    func image(_ name: String) -> Data? {
+        store.image(name)
     }
 
     func markNumber(_ row: Row) -> Int? {
@@ -203,7 +203,12 @@ final class PanelModel {
     func deliver(to index: Int? = nil) {
         let index = index ?? deviceIndex
         guard case .send(let contents) = pane, let devices, devices.indices.contains(index) else { return }
-        onDeliver(LocalSend.payloads(contents, imageURL: store.imageURL), devices[index])
+        do {
+            onDeliver(try LocalSend.payloads(contents, image: store.image), devices[index])
+        } catch {
+            NSLog("Omapeta: 送れませんでした: \(error)")
+            NSSound.beep()
+        }
     }
 
     func togglePin() {

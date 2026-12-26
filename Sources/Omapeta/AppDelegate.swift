@@ -9,7 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
-            let store = try HistoryStore(directory: dataDirectory())
+            let store = try openStore()
             let model = PanelModel(store: store)
             panel = PanelController(model: model)
             recorder = Recorder(store: store) { model.reload() }
@@ -25,6 +25,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if hotKey == nil { warnHotKeyUnavailable() }
         // データの場所を変えて試すときは、許可を求めない。
         if ProcessInfo.processInfo.environment["OMAPETA_DIR"] == nil { Paster.requestPermission() }
+    }
+
+    private func openStore() throws -> HistoryStore {
+        let directory = dataDirectory()
+        // データの場所を変えて試すときは、普段の鍵に触れない。
+        let service = ProcessInfo.processInfo.environment["OMAPETA_DIR"] == nil ? "Omapeta" : "Omapeta (test)"
+        let key = try KeychainKey.load(service: service, canCreate: !HistoryStore.hasSealedFiles(in: directory))
+        return try HistoryStore(directory: directory, vault: Vault(key: key))
     }
 
     private func dataDirectory() -> URL {

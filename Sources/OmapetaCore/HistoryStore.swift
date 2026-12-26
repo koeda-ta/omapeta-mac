@@ -1,23 +1,24 @@
-import CryptoKit
 import Foundation
 
-/// 履歴（新しい順）とピン留めと定型文を持ち、ディスクに保存する。
+/// 履歴（新しい順）とピン留めと定型文を持ち、暗号化してディスクに保存する。
 public final class HistoryStore {
     public private(set) var entries: [Entry] = []
-
     public private(set) var pins: [Entry] = []
     public private(set) var snippets: [Snippet] = []
 
     private let directory: URL
+    private let vault: Vault
     private let limit: Int
     private let imageBudget: Int
     private var historyFile: URL { directory.appendingPathComponent("history.json") }
     private var pinsFile: URL { directory.appendingPathComponent("pins.json") }
     private var snippetsFile: URL { directory.appendingPathComponent("snippets.json") }
+    private var listFiles: [URL] { [historyFile, pinsFile, snippetsFile] }
     private var imageDirectory: URL { directory.appendingPathComponent("images") }
 
-    public init(directory: URL, limit: Int = 500, imageBudget: Int = 200 * 1024 * 1024) throws {
+    public init(directory: URL, vault: Vault, limit: Int = 500, imageBudget: Int = 200 * 1024 * 1024) throws {
         self.directory = directory
+        self.vault = vault
         self.limit = limit
         self.imageBudget = imageBudget
 
@@ -26,11 +27,16 @@ public final class HistoryStore {
         entries = try load(historyFile)
         pins = try load(pinsFile)
         snippets = try load(snippetsFile)
+        try encryptPlainFiles()
     }
 
-    public func imageURL(_ name: String) -> URL {
-        imageDirectory.appendingPathComponent(name)
+    /// 暗号化したファイルがあるか。あるのに鍵がなければ、鍵を作り直してはいけない。
+    public static func hasSealedFiles(in directory: URL) -> Bool {
+        let images = directory.appendingPathComponent("images")
+        return (files(in: directory) + files(in: images)).contains(where: isSealedFile)
     }
+
+    // MARK: 履歴
 
     public func add(_ content: Entry.Content) throws {
         let entry = Entry(content: content)
@@ -38,22 +44,20 @@ public final class HistoryStore {
     }
 
     public func addImage(png: Data) throws {
-        let hash = SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined()
-        let name = hash + ".png"
-
-        try writePrivately(png, to: imageURL(name))
-        try add(.image(name))
+        try add(.image(storeImage(png)))
     }
 
     public func remove(_ entry: Entry) throws {
         try replace(with: entries.filter { $0.id != entry.id })
     }
 
+    // MARK: ピン留めと定型文
+
     public func togglePin(_ entry: Entry) throws {
         let others = pins.filter { $0.id != entry.id }
         let updated = others.count < pins.count ? others : [entry] + pins
 
-        try keepingImages {
+        try removingUnusedImages {
             try save(updated, to: pinsFile)
             pins = updated
         }
@@ -71,19 +75,76 @@ public final class HistoryStore {
         try replaceSnippets(with: snippets.filter { $0.id != snippet.id })
     }
 
-    private func replaceSnippets(with updated: [Snippet]) throws {
-        try keepingImages {
-            try save(updated, to: snippetsFile)
-            snippets = updated
+    // MARK: 画像
+
+    /// 復号した PNG。
+    public func image(_ name: String) -> Data? {
+        guard let data = try? Data(contentsOf: imageURL(name)) else { return nil }
+        return Vault.isSealed(data) ? try? vault.open(data, name: name) : data
+    }
+
+    private func storeImage(_ png: Data) throws -> String {
+        let name = vault.digest(png) + ".png"
+        try writePrivately(vault.seal(png, name: name), to: imageURL(name))
+        return name
+    }
+
+    private func imageURL(_ name: String) -> URL {
+        imageDirectory.appendingPathComponent(name)
+    }
+
+    // MARK: 暗号化する前の版からの移行
+
+    /// 暗号化したものを読み戻して確かめてから、元のファイルを消す。途中で止まっても、次の起動で続きから行える。
+    private func encryptPlainFiles() throws {
+        let plainImages = Self.files(in: imageDirectory).filter { !Self.isSealedFile($0) }
+        let hasPlainList = listFiles.contains { Self.exists($0) && !Self.isSealedFile($0) }
+        guard hasPlainList || !plainImages.isEmpty else { return }
+
+        var renamed: [String: String] = [:]
+        for name in usedImages() where plainImages.contains(where: { $0.lastPathComponent == name }) {
+            let png = try Data(contentsOf: imageURL(name))
+            let newName = try storeImage(png)
+            guard image(newName) == png else { throw Vault.Failure.damaged(newName) }
+            renamed[name] = newName
+        }
+
+        func moved(_ content: Entry.Content) -> Entry.Content {
+            if case .image(let name) = content, let newName = renamed[name] { .image(newName) } else { content }
+        }
+        entries = entries.map { Entry(content: moved($0.content), copiedAt: $0.copiedAt) }
+        pins = pins.map { Entry(content: moved($0.content), copiedAt: $0.copiedAt) }
+        snippets = snippets.map { Snippet(id: $0.id, folder: $0.folder, name: $0.name, content: moved($0.content)) }
+
+        // 履歴のファイルは、書き込みと同時に暗号化したものへ置き換わる。
+        try saveVerified(entries, to: historyFile)
+        try saveVerified(pins, to: pinsFile)
+        try saveVerified(snippets, to: snippetsFile)
+        for image in plainImages {
+            try FileManager.default.removeItem(at: image)
         }
     }
 
+    private func saveVerified<Item: Codable & Equatable>(_ items: [Item], to file: URL) throws {
+        let name = file.lastPathComponent
+        let sealed = try vault.seal(JSONEncoder().encode(items), name: name)
+        guard try JSONDecoder().decode([Item].self, from: vault.open(sealed, name: name)) == items else {
+            throw Vault.Failure.damaged(name)
+        }
+        try writePrivately(sealed, to: file)
+    }
+
+    // MARK: 読み書き
+
     private func load<Item: Decodable>(_ file: URL) throws -> [Item] {
-        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
+        guard Self.exists(file) else { return [] }
 
         let data = try Data(contentsOf: file)
+        // 復号できないときは止める。空とみなすと、次の保存で失われる。
+        let isSealed = Vault.isSealed(data)
+        let json = isSealed ? try vault.open(data, name: file.lastPathComponent) : data
         do {
-            return try JSONDecoder().decode([Item].self, from: data)
+            return try JSONDecoder().decode([Item].self, from: json)
         } catch {
             // 読めないファイルを空とみなして上書きしないよう、よけておく。
             let name = file.deletingPathExtension().lastPathComponent
@@ -94,18 +155,25 @@ public final class HistoryStore {
     }
 
     private func save<Item: Encodable>(_ items: [Item], to file: URL) throws {
-        try writePrivately(JSONEncoder().encode(items), to: file)
+        try writePrivately(vault.seal(JSONEncoder().encode(items), name: file.lastPathComponent), to: file)
     }
 
     private func replace(with newEntries: [Entry]) throws {
-        try keepingImages {
+        try removingUnusedImages {
             try save(newEntries, to: historyFile)
             entries = newEntries
         }
     }
 
+    private func replaceSnippets(with updated: [Snippet]) throws {
+        try removingUnusedImages {
+            try save(updated, to: snippetsFile)
+            snippets = updated
+        }
+    }
+
     /// 変更の結果、どこからも使われなくなった画像を消す。
-    private func keepingImages(_ change: () throws -> Void) throws {
+    private func removingUnusedImages(_ change: () throws -> Void) throws {
         let before = usedImages()
         try change()
         for name in before.subtracting(usedImages()) {
@@ -131,6 +199,23 @@ public final class HistoryStore {
             kept.append(entry)
         }
         return kept
+    }
+
+    // MARK: ファイル
+
+    private static func exists(_ url: URL) -> Bool {
+        FileManager.default.fileExists(atPath: url.path)
+    }
+
+    private static func files(in directory: URL) -> [URL] {
+        let found = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey])
+        return (found ?? []).filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
+    }
+
+    private static func isSealedFile(_ url: URL) -> Bool {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? file.close() }
+        return Vault.isSealed((try? file.read(upToCount: 8)) ?? Data())
     }
 
     private func fileSize(_ url: URL) -> Int {

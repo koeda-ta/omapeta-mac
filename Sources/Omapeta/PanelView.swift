@@ -147,7 +147,7 @@ private struct RowView: View {
         switch row.content {
         case .text: Image(systemName: "text.alignleft")
         case .files: Image(systemName: "doc")
-        case .image(let name): Thumbnail(url: model.imageURL(name))
+        case .image(let name): Thumbnail(name: name, model: model)
         }
     }
 
@@ -176,7 +176,7 @@ struct PreviewView: View {
         case .files(let paths):
             scrollingText(paths.joined(separator: "\n"))
         case .image(let name):
-            Thumbnail(url: model.imageURL(name))
+            Thumbnail(name: name, model: model)
         }
     }
 
@@ -188,9 +188,10 @@ struct PreviewView: View {
 }
 
 private struct Thumbnail: View {
-    private static let cache = NSCache<NSURL, NSImage>()
+    private static let cache = NSCache<NSString, NSImage>()
 
-    let url: URL
+    let name: String
+    let model: PanelModel
 
     var body: some View {
         if let image = load() {
@@ -201,9 +202,9 @@ private struct Thumbnail: View {
     }
 
     private func load() -> NSImage? {
-        if let cached = Self.cache.object(forKey: url as NSURL) { return cached }
-        guard let image = NSImage(contentsOf: url) else { return nil }
-        Self.cache.setObject(image, forKey: url as NSURL)
+        if let cached = Self.cache.object(forKey: name as NSString) { return cached }
+        guard let image = model.image(name).flatMap(NSImage.init(data:)) else { return nil }
+        Self.cache.setObject(image, forKey: name as NSString)
         return image
     }
 }

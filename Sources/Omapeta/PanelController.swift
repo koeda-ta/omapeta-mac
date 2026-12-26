@@ -138,7 +138,7 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     @discardableResult
     private func copy(_ content: Entry.Content) -> Bool {
-        let copied = Clipboard.write(content, imageURL: model.imageURL, to: .general)
+        let copied = Clipboard.write(content, image: model.image, to: .general)
         if !copied { NSSound.beep() }
         return copied
     }
